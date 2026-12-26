@@ -1,0 +1,135 @@
+// Drives the real app in a real browser.
+//   GGUF=/path/to/small.gguf CHROME=/path/to/chrome node tests/e2e.mjs [phone|offline|cloud|download|guard]
+// Needs `npm i playwright`. OpenRouter and Hugging Face are played by this script; the phone model is real.
+import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import https from 'node:https'; import { execFileSync } from 'node:child_process'; import { serve } from './serve.mjs';
+const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
+const GGUF = process.env.GGUF, PORT = 8200 + (process.pid % 700), BASE = `http://localhost:${PORT}/tsuzuki/`;
+const only = process.argv[2], srv = await serve(PORT);
+// A stand-in for huggingface.co with a throwaway certificate, only for this browser.
+const hf = { handler: null }, tmp = fs.mkdtempSync(os.tmpdir() + '/hf-');
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', tmp + '/k', '-out', tmp + '/c', '-days', '1', '-subj', '/CN=huggingface.co'], { stdio: 'ignore' });
+const hfs = https.createServer({ key: fs.readFileSync(tmp + '/k'), cert: fs.readFileSync(tmp + '/c') }, (q, r) => hf.handler(q, r)); await new Promise((k) => hfs.listen(PORT + 1000, k));
+for (const k of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']) delete process.env[k]; // the stand-in is on this computer
+const b = await chromium.launch({ executablePath: process.env.CHROME, args: ['--no-sandbox', '--ignore-certificate-errors', '--no-proxy-server', `--host-resolver-rules=MAP huggingface.co 127.0.0.1:${PORT + 1000}`] });
+async function page() {
+  const ctx = await b.newContext({ viewport: { width: 402, height: 780 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
+  const p = await ctx.newPage(); p.out = []; p.bad = [];
+  p.on('pageerror', (e) => p.bad.push(e.message)); p.on('dialog', (d) => d.accept());
+  p.on('console', (m) => /Content Security|Refused/.test(m.text()) && p.bad.push(m.text()));
+  ctx.on('request', (r) => { const u = r.url(); if (!u.startsWith(BASE) && !u.startsWith('blob:') && !u.startsWith('data:')) p.out.push({ url: u, body: r.postData() || '' }); });
+  await p.goto(BASE); await p.waitForFunction(() => window.crossOriginIsolated && document.querySelector('.big')); 
+  return p;
+}
+const shot = (p, n) => process.env.SHOTS && p.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
+const say = async (p, t, ms = 60000) => {
+  await p.fill('.composer textarea', t); await p.click('[aria-label=Send]');
+  await p.waitForFunction(() => document.querySelector('.composer .send')?.getAttribute('aria-label') === 'Send', null, { timeout: ms });
+};
+const state = (p) => p.evaluate(() => new Promise((ok) => { const r = indexedDB.open('tsuzuki', 1); r.onsuccess = () => { const out = {}, tx = r.result.transaction(['chats', 'notes', 'settings']); for (const s of ['chats', 'notes', 'settings']) { const q = tx.objectStore(s).getAll(); q.onsuccess = () => (out[s] = q.result); } tx.oncomplete = () => ok(out); }; }));
+const importModel = async (p) => {
+  await p.click('.where'); await p.click('summary:has-text("Another model")');
+  const [f] = await Promise.all([p.waitForEvent('filechooser'), p.click('text=Choose a .gguf file')]); await f.setFiles(GGUF);
+  await p.locator('.sheet button.row').first().click();
+};
+const FACTS = ['My name is Ken Morita and I live in Nagoya.', 'I am planning a bicycle trip to Lake Biwa on May 9.', 'My budget for the trip is 45000 yen.', 'I have a dog called Momo.'];
+
+const T = {
+  async phone() { // a long chat on the phone model, then with no internet
+    const p = await page(); await p.click('[aria-label=Settings]'); await p.selectOption('select[aria-label=phoneCtx]', '2048'); await p.click('[aria-label="Back to chats"]');
+    await p.click('.primary'); await importModel(p);
+    const t0 = Date.now(); let n = 0;
+    const lines = [...FACTS, 'What should I pack for a long ride?', 'Tell me about repairing a flat tire.', 'What food is good on a ride?', 'Tell me a short story about a river.', 'What should I do when it rains?', 'Tell me about lakes.'];
+    for (const l of lines) { await say(p, l, 90000); n++; }
+    let c = (await state(p)).chats[0];
+    console.log(`phone: ${n} messages in ${Math.round((Date.now() - t0) / 1000)} s, ${c.parts.length} parts, rough: ${c.parts.map((x) => x.rough)}`);
+    assert.ok(c.parts.length >= 2); assert.ok(!c.error, c.error);
+    assert.equal(c.parts.flatMap((x) => x.messages).filter((m) => m.role === 'user').length, n);
+    await p.locator('details.join summary').last().click(); await shot(p, 'joined');
+    const last = c.parts.at(-1);
+    console.log('SUMMARY BY THE MODEL:\n' + last.summary + '\nQUOTES BY CODE:\n' + last.quotes.join('\n'));
+    const inSum = (re) => re.test(last.summary), inQ = (re) => re.test(last.quotes.join(' ') + c.parts.at(-1).carry);
+    for (const [k, re] of [['name', /Ken/], ['city', /Nagoya/], ['lake', /Biwa/], ['date', /May 9/], ['budget', /45,?000/], ['dog', /Momo/]]) console.log(`  ${k}: model ${inSum(re) ? 'kept' : 'LOST'}, code ${inQ(re) ? 'kept' : 'LOST'}`);
+    console.log('NOTES:', (await state(p)).notes.map((x) => [x.layer, x.topic, x.text, x.cloudOk]));
+    await p.click('[aria-label="Chat menu"]'); await p.click('text=See what the model gets'); await shot(p, 'sent');
+    await p.click('.sheet .tap.strong');
+    assert.deepEqual(p.out, [], 'a phone chat made a request'); assert.deepEqual(p.bad, []);
+    console.log('phone: sent nothing anywhere');
+  },
+  async offline() { // close the app, cut the network, open it again
+    const p = await page(); await p.click('.primary'); await importModel(p); await say(p, 'Hello! Who are you?');
+    await p.context().setOffline(true); await p.reload(); await p.waitForSelector('.big'); await p.click('button.row');
+    await say(p, 'Are you still there?'); const c = (await state(p)).chats[0]; assert.equal(c.parts.at(-1).messages.length, 4); assert.ok(!c.error, c.error);
+    assert.deepEqual(p.out, []); assert.deepEqual(p.bad, []);
+    console.log('offline: opens and answers with no network after a restart');
+  },
+  async cloud() { // OpenRouter, played by this script
+    const p = await page(); const asked = []; let mode = 'ok';
+    await p.route('https://openrouter.ai/**', async (r) => {
+      const u = r.request().url(), cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+      if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
+      if (u.endsWith('/key')) return r.request().headers().authorization === 'Bearer sk-or-test' ? r.fulfill({ headers: cors, json: { data: { limit: 5, limit_remaining: 4.5 } } }) : r.fulfill({ status: 401, headers: cors, json: {} });
+      if (u.endsWith('/models')) return r.fulfill({ headers: cors, json: { data: [{ id: 'maker/model-a', name: 'Maker: Model A', context_length: 8192, pricing: { prompt: '0.0000002', completion: '0.0000006' } }, { id: 'x/y', name: 'Other', context_length: 4096 }] } });
+      const q = JSON.parse(r.request().postData()); asked.push(q);
+      if (mode === '402') return r.fulfill({ status: 402, headers: cors, json: { error: { code: 402, message: 'Insufficient credits' } } });
+      const sys = q.messages[0].content;
+      const text = /take notes on/.test(sys) ? '- Ken lives in Nagoya\n- Trip to Lake Biwa on May 9, budget 45000 yen' : /pick out facts/.test(sys) ? 'ME: Ken Morita lives in Nagoya\nTOPIC Lake Biwa: bicycle trip to Lake Biwa on May 9\nME: Works for a bank' : '続き **answer** ' + 'with a fair amount of detail in it. '.repeat(40);
+      const parts = text.match(/[\s\S]{1,40}/g).map((t) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: t } }] }) + '\n\n');
+      return r.fulfill({ headers: { ...cors, 'content-type': 'text/event-stream' }, body: ': OPENROUTER PROCESSING\n\n' + parts.join('') + 'data: ' + JSON.stringify({ choices: [{ delta: { content: '' }, finish_reason: 'stop' }], usage: { prompt_tokens: Math.round(JSON.stringify(q.messages).length / 4) } }) + '\n\ndata: [DONE]\n\n' });
+    });
+    await p.click('[aria-label=Settings]'); await p.fill('input[type=password]', 'wrong'); await p.click('text=Save and check'); await p.waitForSelector("text=doesn't accept this key");
+    await p.fill('input[type=password]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left'); await p.selectOption('select[aria-label=cloudCtx]', '8192'); await shot(p, 'settings');
+    // a hand-written phone-only note, and a shared one
+    await p.click('[aria-label="Back to chats"]'); await p.click('text=Memory');
+    for (const [t, s] of [['PRIVATE rose garden', false], ['I like short answers', true]]) { await p.click('text=Add a note'); await p.fill('textarea.field', t); if (s) await p.click('.sheet .sw'); await p.click('.sheet .primary'); }
+    await p.click('[aria-label="Back to chats"]'); await p.click('.primary'); await p.click('.where'); await p.click('.tabs .cloud'); await p.fill('input[type=search]', 'model a'); await shot(p, 'cloudmodels'); await p.click('.sheet button.row');
+    for (const l of FACTS) await say(p, l);
+    await shot(p, 'cloudchat');
+    for (let i = 0; i < 24; i++) await say(p, `Question ${i} about the trip, please answer in detail.`);
+    const s = await state(p), c = s.chats[0];
+    assert.ok(c.parts.length >= 2, 'the chat carried on'); assert.match(c.parts.at(-1).summary, /Nagoya/);
+    assert.ok(asked.every((q) => q.provider?.zdr === true && q.provider.data_collection === 'deny' && q.model === 'maker/model-a'));
+    assert.ok(asked.some((q) => q.messages[0].content.includes('short answers'))); assert.ok(!JSON.stringify(asked).includes('PRIVATE'), 'phone-only note leaked');
+    assert.ok(Math.max(...asked.map((q) => JSON.stringify(q.messages).length / 3.6)) < 8192);
+    assert.deepEqual(s.notes.map((n) => n.text).filter((t) => /bank/.test(t)), [], 'made-up note was kept');
+    assert.ok(s.notes.some((n) => /Lake Biwa/.test(n.topic) && n.cloudOk));
+    mode = '402'; await say(p, 'One more'); await p.waitForSelector('text=credit or key limit is used up'); mode = 'ok'; await p.click('.err .quiet'); await p.waitForFunction(() => document.querySelector('.composer .send').getAttribute('aria-label') === 'Send' && !document.querySelector('.err'));
+    await p.click('[aria-label="Back to chats"]'); await p.click('text=Memory'); await shot(p, 'memory');
+    const backup = await p.evaluate(async () => JSON.stringify(await (await import('./js/store.js')).exportAll())); assert.ok(!backup.includes('sk-or-test'), 'key in backup');
+    assert.ok(p.out.every((r) => r.url.startsWith('https://openrouter.ai/'))); assert.deepEqual(p.bad, []);
+    console.log(`cloud: ${asked.length} calls, ${c.parts.length} parts, zero retention asked every time, no phone-only note sent, errors recover`);
+  },
+  async download() { // the Hugging Face route: a local server stands in for it, and one download is stopped halfway
+    const file = fs.readFileSync(GGUF); let hits = 0;
+    const p = await page();
+    hf.handler = async (q, r) => {
+      const h = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-expose-headers': '*', etag: '"abc"', 'accept-ranges': 'bytes' };
+      if (q.method === 'OPTIONS') { r.writeHead(204, h); return r.end(); }
+      if (q.url.includes('/api/models/')) { r.writeHead(200, { ...h, 'content-type': 'application/json' }); return r.end(JSON.stringify([{ path: 'README.md', size: 1 }, { path: 'x-Q8_0.gguf', size: 4e8 }, { path: 'LFM2.5-350M-Q4_K_M.gguf', size: file.length }])); }
+      if (q.method === 'HEAD') { r.writeHead(200, { ...h, 'content-length': file.length }); return r.end(); }
+      hits++; const m = /bytes=(\d+)-(\d*)/.exec(q.headers.range || ''), a = m ? +m[1] : 0, z = m && m[2] ? +m[2] : file.length - 1;
+      r.writeHead(m ? 206 : 200, { ...h, 'content-length': z - a + 1, ...(m ? { 'content-range': `bytes ${a}-${z}/${file.length}` } : {}) });
+      for (let i = a; i <= z && !r.destroyed; i += 1 << 20) { r.write(file.subarray(i, Math.min(z + 1, i + (1 << 20)))); await new Promise((k) => setTimeout(k, 25)); }
+      r.end();
+    };
+    await p.click('.primary'); await p.click('.where'); await p.locator('text=Download').nth(1).click(); await p.waitForSelector('.sheet progress'); await p.waitForTimeout(400); await shot(p, 'download');
+    await p.locator('.sheet button:has-text("Stop")').click(); await p.waitForFunction(() => !document.querySelector('.sheet progress')); 
+    await p.locator('.sheet button.quiet:has-text("Download")').first().click(); await p.waitForSelector('.sheet button.row', { timeout: 60000 }); await p.click('.sheet button.row');
+    await say(p, 'What is two plus two?'); const c = (await state(p)).chats[0]; assert.ok(!c.error, c.error); assert.match(c.model.id, /Q4_K_M/); assert.deepEqual(p.bad, []);
+    console.log(`download: stopped, resumed, loaded and answered (${hits} pieces)`);
+  },
+  async guard() { // Safari closes the page while a model loads
+    const p = await page(); await p.evaluate(() => localStorage.setItem('tsuzuki-loading', 'Big Model')); await p.reload();
+    await p.waitForSelector('text=The app closed while Big Model was loading'); await p.click('text=See smaller models'); await p.waitForSelector('text=LFM2.5 350M'); await shot(p, 'guard');
+    // a draft of a system prompt survives a restart
+    await p.click('.sheet .tap.strong'); await p.click('text=Prompts'); await p.click('text=New prompt'); await p.fill('textarea', 'Half a thought'); await p.waitForTimeout(500); await p.reload(); await p.waitForSelector('.big'); await p.click('text=Prompts'); await p.click('text=New prompt');
+    assert.equal(await p.inputValue('textarea'), 'Half a thought');
+    const [f] = await Promise.all([p.waitForEvent('filechooser'), p.click('text=From a file')]); await f.setFiles({ name: 'Coach.md', mimeType: 'text/markdown', buffer: Buffer.from('---\ntags: [a]\n---\nあなたは英語のコーチです。\n') });
+    await p.waitForFunction(() => document.querySelector('textarea').value.includes('コーチ')); assert.equal(await p.inputValue('textarea'), 'Half a thought\nあなたは英語のコーチです。');
+    // a model can't run code in the page
+    const html = await p.evaluate(async () => (await import('./js/text.js')).render('<img src=x onerror=alert(1)> **b** `<script>`')); assert.ok(!/<img|<script/.test(html)); assert.deepEqual(p.bad, []);
+    console.log('guard: crash message, kept draft, file import and safe text all work');
+  },
+};
+let code = 0;
+for (const [k, f] of Object.entries(T)) if (!only || only === k) try { await f(); } catch (e) { code = 1; console.log(`FAILED ${k}:`, e.message.slice(0, 900)); }
+await b.close(); srv.close(); process.exit(code);

@@ -1,0 +1,99 @@
+// One reply, from the person's message to the answer, with the tidying up in between.
+import * as C from './continuity.js';
+import * as M from './memory.js';
+import { engineFor } from './engines.js';
+
+const part = (chat) => chat.parts[chat.parts.length - 1];
+
+// The notes from earlier chats. app.js fills this list and keeps it.
+export const notes = [];
+C.useMemory((chat) => M.memoryBlock(notes, part(chat).noteIds, chat.kind));
+
+/** Chooses the notes once for each part, so the start of the prompt stays the same and the phone needn't reread it. */
+function pickNotes(chat, ctx) {
+  const p = part(chat);
+  if (p.noteIds || chat.noMemory) return;
+  const about = [p.summary, ...C.liveMessages(chat).slice(-4).map((m) => m.content)].join('\n');
+  p.noteIds = M.chooseNotes(notes, chat.kind, about, Math.min(1500, Math.floor(ctx * 0.1)));
+}
+
+const unread = (chat) => chat.parts.flatMap((p) => p.messages).filter((m) => m.role === 'user' && !m.noted);
+export const newSince = (chat) => unread(chat).length;
+
+/** Reads what the person said since last time and keeps what is worth keeping. The chat's own model does it. */
+export async function takeNotes(chat, { signal } = {}) {
+  const fresh = unread(chat);
+  if (!fresh.length || chat.noMemory) return [];
+  const e = engineFor(chat);
+  let said = fresh.map((m) => m.content).join('\n');
+  const room = Math.floor(e.ctx() * 0.45);
+  while ((await e.count(said)) > room) said = said.slice(Math.ceil(said.length * 0.2)); // the newest part matters most
+  const known = M.allowed(notes, chat.kind).sort((a, b) => b.updated - a.updated).slice(0, chat.kind === 'phone' ? 5 : 25);
+  const r = await e.chat(chat, { messages: M.notePrompt(said, known), maxTokens: chat.kind === 'cloud' ? 1200 : 140, temperature: 0.1, signal });
+  let found = M.parseNotes(r.text, said);
+  if (!found.length && chat.kind === 'phone') found = M.ownStatements(said);
+  fresh.forEach((m) => { m.noted = true; });
+  return M.mergeNotes(notes, found, chat.kind);
+}
+
+/** Adds the next part to the chat, using the chat's own model. */
+export async function carryOn(chat, { signal, onProgress } = {}) {
+  const e = engineFor(chat);
+  const next = await C.makeNextPart(chat, {
+    ctx: e.ctx(), count: e.count, quotes: chat.kind === 'phone', onProgress,
+    generate: async (messages, max) => {
+      const r = await e.chat(chat, { messages, maxTokens: chat.kind === 'cloud' ? max * 4 : max, temperature: 0.2, signal });
+      return r.finish === 'loop' ? '' : r.text; // a summary that went in circles is worse than none
+    },
+  });
+  if (signal?.aborted) throw new DOMException('Stopped', 'AbortError');
+  chat.parts.push(next);
+  pickNotes(chat, e.ctx());
+  return next;
+}
+
+export async function measure(chat) {
+  const e = engineFor(chat);
+  const tokens = await C.countMessages(C.buildMessages(chat), e.count);
+  return { tokens, ctx: e.ctx(), pressure: C.pressure(tokens, e.ctx()) };
+}
+
+/**
+ * Answers the last user message. `hooks`: status(text), text(full), thinking(), carried(part)
+ * Resolves to the new assistant message, already in the chat.
+ */
+export async function reply(chat, opts, hooks, signal) {
+  const e = engineFor(chat);
+  await e.ready(chat, opts, hooks.status);
+  pickNotes(chat, e.ctx());
+  const tidy = async () => {
+    hooks.status('Making room: summing up the earlier part…');
+    hooks.carried(await carryOn(chat, { signal, onProgress: (i, n) => n > 1 && i < n && hooks.status(`Making room: summing up, step ${i + 1} of ${n}…`) }));
+  };
+  if ((await measure(chat)).pressure === 'must') await tidy();
+
+  const ask = async () => {
+    hooks.status('');
+    const messages = C.buildMessages(chat);
+    const before = await C.countMessages(messages, async (t) => C.estimateTokens(t));
+    const r = await e.chat(chat, {
+      messages, signal, temperature: opts.temperature ?? 0.7,
+      maxTokens: chat.kind === 'cloud' ? 4096 : C.replyRoom(e.ctx()), onText: hooks.text, onThinking: hooks.thinking,
+    });
+    // Learn how many tokens this model really uses, so the next estimate is closer.
+    if (chat.kind === 'cloud' && r.usage?.prompt_tokens > 50) chat.cal = Math.min(2.5, Math.max(0.5, r.usage.prompt_tokens / before));
+    return r;
+  };
+  let r;
+  try { r = await ask(); }
+  catch (err) {
+    if (err.name === 'AbortError' || !(err.overflow || /context|kv.?cache|exceed/i.test(err.message))) throw err;
+    await tidy(); // the estimate was off: make room and try once more
+    r = await ask();
+  }
+  const text = r.text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').trim();
+  if (!text) throw new Error(r.finish === 'length' ? 'The model used all its room for thinking and wrote no answer. Try again or pick another model.' : 'The model gave an empty answer. Try again.');
+  const m = { id: C.newId(), role: 'assistant', content: text, at: Date.now(), cut: r.finish === 'length', looped: r.finish === 'loop' || undefined, speed: Math.round(r.speed * 10) / 10 || undefined };
+  part(chat).messages.push(m);
+  return m;
+}

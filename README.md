@@ -1,0 +1,30 @@
+# Tsuzuki
+
+A chat app for the iPhone's Home Screen. The name is Japanese for "to be continued".
+
+- Each chat runs on **OpenRouter** (your own key) or on a **small model on the phone** (works offline).
+- **System prompts** have a full-screen editor. Dictate, paste, or bring in notes from the Files app, and pick a saved prompt for a chat.
+- **Long chats carry on.** Before the model's memory is full, the chat's own model sums up the older part, and the chat goes on with the summary and the latest messages. Nothing is deleted, and you can fix a summary by hand.
+- **Memory** keeps notes about you and about what is going on, and new chats start with them.
+
+## Privacy
+
+- A phone chat, its summaries and its notes never go to OpenRouter. The kind of a chat can't change once it has a message.
+- Chats, notes and the key live only in the browser storage of your phone. None of them are in this repository.
+- The page can only talk to its own address, openrouter.ai and Hugging Face (for model downloads). The browser blocks the rest.
+- OpenRouter chats ask for zero data retention unless you turn that off.
+
+## Good to know
+
+- Deleting the Home Screen icon deletes everything in the app. Settings has a backup file.
+- Safari gives a web app little memory, so only small models fit (about 0.35 to 0.8 billion parameters). They make mistakes, and their summaries are rough. For phone chats the app therefore also keeps your own key sentences word for word, and drops summary lines and notes with names or numbers that you never wrote.
+- iOS 27.3 or later is much faster for phone models. Older versions use a slower engine.
+
+## For developers
+
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/app.js` is the screen. After a change, raise the number in the first line of `sw.js`, or phones keep the old version.
+
+    node --test tests/*.test.mjs
+    GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright
+
+Phone models run on [wllama](https://github.com/ngxson/wllama) 4.1.0 and 2.3.7, which contain [llama.cpp](https://github.com/ggml-org/llama.cpp). Both are under the MIT license; the texts are in `vendor/`. No code from PocketPal is used.

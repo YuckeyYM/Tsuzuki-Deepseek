@@ -1,0 +1,558 @@
+import * as C from './continuity.js';
+import * as S from './store.js';
+import { render, stripFrontMatter } from './text.js';
+import { PHONE_MODELS, TOO_BIG, phone, cloud, engineFor, fastBuild } from './engines.js';
+import * as M from './memory.js';
+import { reply, carryOn, measure, takeNotes, newSince, notes } from './session.js';
+
+// ----------------------------------------------------------------- helpers
+const $ = (id) => document.getElementById(id);
+function h(sel, props, ...kids) {
+  const [tag, ...cls] = sel.split('.');
+  const e = document.createElement(tag || 'div');
+  if (cls.length) e.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'html') e.innerHTML = v; // only ever render() output or the icons below
+    else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter((x) => x != null && x !== false));
+  return e;
+}
+const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const I = {
+  phone: svg('<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>'),
+  cloud: svg('<path d="M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 9.5 4.3 4.3 0 0 1 17.5 18z"/>'),
+  back: svg('<path d="M15 5l-7 7 7 7"/>'), gear: svg('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
+  send: svg('<path d="M12 19V5M6 11l6-6 6 6"/>'), stop: svg('<rect x="7" y="7" width="10" height="10" rx="1.5"/>'),
+  more: svg('<path d="M5 12h.01M12 12h.01M19 12h.01"/>'), note: svg('<path d="M6 3h9l4 4v14H6zM9 12h7M9 16h5"/>'),
+};
+const icon = (k) => h('span', { html: I[k], ariaHidden: 'true' });
+const mb = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
+let toastT;
+function toast(t) { $('toast').textContent = t; $('toast').classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('on'), 2600); }
+const fail = (e) => { if (e?.name !== 'AbortError') toast(e?.message || String(e)); };
+
+// ------------------------------------------------------------------- state
+const DEFAULTS = { key: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true };
+let set = { ...DEFAULTS }, chats = [], prompts = [], view = { name: 'home' };
+const jobs = new Map();       // chat id -> { status, text, ac }
+let queue = Promise.resolve(); // one model call at a time, over all chats
+const downloads = new Map();  // url -> { name, loaded, total, ac }
+
+const saveSet = () => S.put('settings', 'main', set);
+const saveChat = (c) => { c.updated = Date.now(); return S.put('chats', c.id, c); };
+const savePrompt = (p) => { p.updated = Date.now(); return S.put('prompts', p.id, p); };
+const saveNote = (n) => S.put('notes', n.id, n);
+const part = (c) => c.parts[c.parts.length - 1];
+const messages = (c) => c.parts.flatMap((p) => p.messages);
+const opts = (c) => ({ phoneCtx: set.phoneCtx, cloudCtx: set.cloudCtx, gpu: set.gpu,
+  temperature: c.kind === 'phone' ? PHONE_MODELS.find((m) => c.model.id.includes(m.repo))?.temp ?? 0.6 : 0.7 });
+
+const STARTERS = [
+  ['English conversation partner', 'You are my friendly English conversation partner. Talk with me in natural American English, two or three sentences at a time.\n\nIf my last message has a grammar mistake, first show the corrected sentence in one line. Then answer and ask me one question.'],
+  ['Short, clear answers', 'Answer in at most three short sentences. Say so when you are not sure. Do not repeat my question.'],
+  ['日本語で要点だけ', '日本語で答えてください。最初の一文で結論を書き、そのあとに理由を短く書いてください。わからないことは「わかりません」と書いてください。'],
+];
+const LINES = ['Answer in English.', '日本語で答えてください。', 'Keep every answer under three sentences.', 'Correct my English before you answer.', 'Ask me one question at a time.', 'Say so when you are not sure.', 'Use simple words.'];
+
+// ------------------------------------------------------------------ screen
+let paint = () => {};
+function go(name, extra = {}) { view = { name, ...extra }; closeSheet(); draw(); }
+function draw() { paint = () => {}; const v = VIEWS[view.name](); $('app').replaceChildren(v); view.ready?.(); }
+let sheetEl = null;
+function closeSheet() { sheetEl?.remove(); sheetEl = null; }
+function sheet(title, body, extra) {
+  closeSheet();
+  sheetEl = h('div.sheet-wrap', { onclick: (e) => e.target === sheetEl && closeSheet() },
+    h('div.sheet', { role: 'dialog', ariaModal: 'true', ariaLabel: title },
+      h('div.bar', {}, h('span.tap'), h('h1', {}, title), h('button.tap.strong', { onclick: closeSheet }, 'Done')), extra, h('div.scroll', {}, body)));
+  $('layer').append(sheetEl);
+}
+const row = ({ dot, title, sub, right, onclick, danger }) => h(onclick ? 'button.row' : 'div.row', { onclick },
+  dot && h('span.dot.' + dot, { html: I[dot] }), h('span.main', {}, h('b' + (danger ? '.danger' : ''), {}, title), sub && h('span.sub', {}, sub)), right);
+const group = (...rows) => h('div.group', {}, rows);
+const lab = (t) => h('p.lab', {}, t);
+
+// Keeps the message box above the keyboard: iOS moves the page instead of resizing it.
+function fitScreen() {
+  const v = window.visualViewport; if (!v) return;
+  document.documentElement.style.setProperty('--h', v.height + 'px');
+  for (const e of [$('app'), sheetEl]) if (e) e.style.transform = v.offsetTop ? `translateY(${v.offsetTop}px)` : '';
+  document.body.classList.toggle('kb', window.innerHeight - v.height > 120);
+}
+window.visualViewport?.addEventListener('resize', fitScreen);
+window.visualViewport?.addEventListener('scroll', fitScreen);
+
+const VIEWS = {};
+
+// -------------------------------------------------------------------- home
+VIEWS.home = () => {
+  const list = [...chats].sort((a, b) => b.updated - a.updated);
+  return h('div.view', {},
+    h('div.bar', {}, h('button.tap', { onclick: () => go('prompts') }, 'Prompts'), h('button.tap', { onclick: () => go('memory') }, 'Memory'), h('h1', {}, ''), h('button.tap', { ariaLabel: 'Settings', html: I.gear, onclick: () => go('settings') })),
+    h('div.scroll', {},
+      h('h2.big', {}, 'Chats'),
+      crashNote && h('div.err', {}, crashNote, h('button.quiet', { onclick: () => { crashNote = ''; models('phone'); draw(); } }, 'See smaller models')),
+      list.length ? group(...list.map((c) => row({
+        dot: c.kind, title: c.title || 'New chat', onclick: () => go('chat', { id: c.id }),
+        sub: `${c.kind === 'phone' ? 'On this phone' : 'OpenRouter'} · ${c.model?.name || 'no model yet'}${c.parts.length > 1 ? ` · ${c.parts.length} parts` : ''}` })))
+        : h('p.sub', {}, 'Each chat runs either on this phone or through OpenRouter. You choose when you start it. Long chats sum themselves up and carry on.')),
+    h('div.composer', {}, h('button.primary', { onclick: () => startChat() }, 'New chat')));
+};
+
+async function startChat(prompt) {
+  const last = set.last || { kind: 'phone', model: null };
+  const p = prompt || prompts.find((x) => x.id === last.promptId);
+  const c = { id: C.newId(), title: '', kind: last.kind, model: last.model, system: p?.text || '', promptId: p?.id || null, promptName: p?.name || '', parts: [C.newPart()], noMemory: !set.memory, created: Date.now(), updated: Date.now() };
+  if (c.kind === 'phone' && c.model && !(await phone.downloaded().catch(() => [])).some((m) => m.url === c.model.id)) c.model = null;
+  chats.push(c);
+  go('chat', { id: c.id });
+}
+
+// -------------------------------------------------------------------- chat
+VIEWS.chat = () => {
+  const c = chats.find((x) => x.id === view.id);
+  if (!c) return VIEWS.home();
+  const log = h('div.log');
+  const box = h('textarea', { rows: 1, placeholder: 'Message', value: c.unsent || '', ariaLabel: 'Message', enterKeyHint: 'enter' });
+  const send = h('button.send' + (c.kind === 'cloud' ? '.c' : ''), { onclick: () => (jobs.has(c.id) ? jobs.get(c.id).ac.abort() : submit()) });
+  const meter = h('i');
+  const where = h('div'), top = h('h1');
+  const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, innerHeight * 0.38) + 'px'; };
+  box.addEventListener('input', () => { grow(); c.unsent = box.value; buttons(); });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(); });
+  const buttons = () => {
+    const busy = jobs.has(c.id);
+    send.innerHTML = busy ? I.stop : I.send;
+    send.ariaLabel = busy ? 'Stop' : 'Send';
+    send.disabled = !busy && !box.value.trim();
+  };
+  const submit = () => {
+    const t = box.value.trim(); if (!t || jobs.has(c.id)) return;
+    if (!c.model) { models(c.kind, c); return; }
+    if (c.kind === 'cloud' && !set.key) { go('settings'); toast('Add your OpenRouter key first.'); return; }
+    box.value = c.unsent = ''; grow();
+    part(c).messages.push({ id: C.newId(), role: 'user', content: t, at: Date.now() });
+    if (!c.title) c.title = t.replace(/\s+/g, ' ').slice(0, 48);
+    set.last = { kind: c.kind, model: c.model, promptId: c.promptId }; saveSet();
+    c.error = null; saveChat(c); answer(c); full(true);
+  };
+  const act = (t, fn, on) => h('button' + (on ? '.on' : ''), { onclick: fn }, t);
+  const drop = (id) => { for (const p of c.parts) { p.messages = p.messages.filter((m) => m.id !== id); p.carry = p.carry.filter((x) => x !== id); } };
+  const bubble = (m, isLast) => {
+    const inPart = part(c).messages.includes(m), idle = !jobs.has(c.id);
+    return h('div.msg.' + m.role, {},
+      m.role === 'user' ? h('div.bub', {}, m.content) : h('div.bub', { html: render(m.content) }),
+      m.looped && h('p.sub', {}, 'I stopped the model here, because it was repeating itself.'),
+      h('div.acts', {},
+        act('Copy', () => navigator.clipboard.writeText(m.content).then(() => toast('Copied'), () => toast("Safari didn't allow copying."))),
+        act(m.pinned ? 'Pinned' : 'Pin', () => { m.pinned = !m.pinned; saveChat(c); full(); toast(m.pinned ? 'The model keeps this word for word.' : 'Unpinned'); }, m.pinned),
+        idle && inPart && m.role === 'user' && act('Edit', () => {
+          const ms = part(c).messages; ms.splice(ms.indexOf(m)); box.value = c.unsent = m.content; saveChat(c); full(); grow(); box.focus(); }),
+        idle && isLast && m.role === 'assistant' && inPart && act('Try again', () => { drop(m.id); saveChat(c); answer(c); full(true); }),
+        idle && isLast && m.cut && act('Go on', () => { box.value = c.kind === 'phone' && C.languageOf(m.content) === 'ja' ? '続けてください。' : 'Please go on.'; submit(); })));
+  };
+  const joint = (p, i) => h('details.join' + (c.kind === 'cloud' ? '.c' : ''), {},
+    h('summary', {}, `Part ${i + 1}: carried on with a summary`),
+    h('div.stack', {},
+      h('div.bub', { html: render(p.summary || 'No summary.') }),
+      p.quotes.length ? h('div', {}, h('b', {}, 'In your own words'), h('div.bub', { html: render(p.quotes.map((q) => '- ' + q).join('\n')) })) : null,
+      p.rough && h('p.sub', {}, 'The model struggled with this one, so check it.'),
+      p === part(c) && h('button.quiet', { onclick: () => editSummary(c, p, full) }, 'Fix this summary')));
+  let live = null;
+  const full = (down) => {
+    const atEnd = down || log.scrollHeight - log.scrollTop - log.clientHeight < 80, job = jobs.get(c.id);
+    top.textContent = c.title || 'New chat';
+    const fresh = !messages(c).length;
+    where.replaceChildren(
+      h('button.where.' + c.kind, { onclick: () => models(c.kind, c) }, icon(c.kind),
+        h('span.main', {}, h('b', {}, c.kind === 'phone' ? 'On this phone' : 'OpenRouter: this chat leaves your phone'), h('span', {}, c.model?.name || 'Choose a model')), h('span', {}, 'Change')),
+      h('button.promptrow', { onclick: () => (c.system ? go('edit', { chat: c.id }) : pickPrompt(c)) }, h('span.main', {}, c.system ? `System prompt: ${c.promptName || c.system}` : 'Add a system prompt'), h('span.sub', {}, c.system ? 'Edit' : 'Choose')));
+    const ms = messages(c), lastM = ms[ms.length - 1];
+    const nodes = c.parts.flatMap((p, i) => [i ? joint(p, i) : null, ...p.messages.map((m) => bubble(m, m === lastM))]);
+    if (c.noted?.length && !job) nodes.push(h('div.noted', {}, h('b', {}, 'Noted'), ...c.noted.map((x) => h('span', {}, noteText(x.note))),
+      h('button.tap', { onclick: async () => { for (const x of c.noted) await undoNote(x); c.noted = null; saveChat(c); full(); toast('Forgotten'); } }, 'Undo')));
+    if (fresh) nodes.push(h('p.sub', {}, c.kind === 'phone' ? 'Everything you write here, summaries included, stays on this phone.' : 'What you write here goes to OpenRouter and the company that runs the model.'));
+    live = job ? h('div.msg.assistant', {}, h('div.bub')) : null;
+    if (job) nodes.push(live, h('div.status'));
+    if (!job && c.error) nodes.push(h('div.err', { role: 'alert' }, c.error, lastM?.role === 'user' ? h('button.quiet', { onclick: () => { c.error = null; answer(c); full(true); } }, 'Try again') : null));
+    else if (!job && lastM?.role === 'user') nodes.push(h('button.quiet', { onclick: () => { answer(c); full(true); } }, 'Get the answer'));
+    log.replaceChildren(...nodes.filter(Boolean));
+    buttons(); tick();
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  };
+  const tick = () => {
+    const job = jobs.get(c.id);
+    meter.style.transform = `scaleX(${Math.min(1, c.fill || 0)})`;
+    if (!job || !live) return;
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    live.firstChild.innerHTML = render(job.text);
+    const st = log.lastChild;
+    if (st?.className === 'status') { st.textContent = job.status; st.hidden = !job.status; st.style.display = job.status ? '' : 'none'; }
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  };
+  let raf = 0;
+  paint = (id, whole) => { if (id !== c.id) return; if (whole) full(); else if (!raf) raf = requestAnimationFrame(() => { raf = 0; tick(); }); };
+  view.ready = () => { full(true); grow(); };
+  return h('div.view', {},
+    h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => leave(c) }), top, h('button.tap', { ariaLabel: 'Chat menu', html: I.more, onclick: () => chatMenu(c, full) })),
+    where, h('div.meter', { title: "How full the model's memory is" }, meter), log, h('div.composer', {}, box, send));
+};
+const noteText = (n) => (n.topic ? n.topic + ': ' : '') + n.text;
+async function undoNote({ note, before }) {
+  const i = notes.findIndex((n) => n.id === note.id); if (i < 0) return;
+  if (before) { notes[i] = before; await saveNote(before); } else { notes.splice(i, 1); await S.del('notes', note.id); }
+}
+/** Takes notes when enough was said. Trouble here never disturbs the chat. */
+async function remember(c, least, signal) {
+  if (c.noMemory || !set.memory || newSince(c) < least) return;
+  try {
+    const changes = await takeNotes(c, { signal });
+    for (const x of changes) await saveNote(x.note);
+    if (changes.length) c.noted = changes.map((x) => ({ note: { ...x.note }, before: x.before }));
+    await saveChat(c);
+  } catch { /* it tries again after the next messages */ }
+}
+function leave(c) {
+  if (!messages(c).length && !c.unsent) { chats = chats.filter((x) => x !== c); S.del('chats', c.id); } else {
+    saveChat(c);
+    // Only with a model that is awake already: starting one just for this would waste battery.
+    if (!jobs.has(c.id) && newSince(c) >= 1 && messages(c).length > 1 && (c.kind === 'cloud' ? set.key : phone.isReady(c, opts(c)))) {
+      queue = queue.then(async () => { try { await engineFor(c).ready(c, opts(c)); await remember(c, 1); } catch { /* next time */ } });
+    }
+  }
+  go('home');
+}
+
+const GUARD = 'tsuzuki-loading';
+let crashNote = '';
+function answer(c) {
+  if (jobs.has(c.id)) return;
+  const job = { status: 'Starting…', text: '', ac: new AbortController() };
+  jobs.set(c.id, job);
+  const st = (t) => { job.status = t; paint(c.id); };
+  queue = queue.then(async () => {
+    let lock;
+    try {
+      job.ac.signal.throwIfAborted();
+      lock = await navigator.wakeLock?.request('screen').catch(() => null);
+      const cold = c.kind === 'phone' && !phone.isReady(c, opts(c));
+      if (cold) localStorage.setItem(GUARD, c.model.name); // still there at the next start = Safari closed the app
+      await reply(c, opts(c), {
+        status: (t) => { if (!t) { localStorage.removeItem(GUARD); t = 'Reading…'; } st(t); },
+        thinking: () => { if (!job.text) st('Thinking…'); },
+        text: (t) => { job.text = t.replace(/<think>[\s\S]*?(<\/think>|$)/gi, ''); job.status = ''; paint(c.id); },
+        carried: () => { saveChat(c); paint(c.id, true); },
+      }, job.ac.signal);
+      await saveChat(c);
+      c.noted = null;
+      if (c.kind === 'phone' && newSince(c) >= 4 && !c.noMemory && set.memory) { job.text = ''; paint(c.id, true); st('Taking notes…'); }
+      await remember(c, 4, job.ac.signal);
+      const m = await measure(c); c.fill = m.tokens / m.ctx;
+      if (m.pressure !== 'ok') {
+        job.text = ''; paint(c.id, true); st('Summing up the earlier part, so the chat can carry on…');
+        try { await carryOn(c, { signal: job.ac.signal }); const n = await measure(c); c.fill = n.tokens / n.ctx; await saveChat(c); }
+        catch (e) { if (e.name !== 'TooLongError' && e.name !== 'AbortError') throw e; } // the next message tries again
+      }
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        if (job.text.trim()) part(c).messages.push({ id: C.newId(), role: 'assistant', content: job.text.trim(), at: Date.now(), cut: true });
+      } else c.error = explain(e, c);
+      await saveChat(c).catch(() => {});
+    } finally {
+      localStorage.removeItem(GUARD); lock?.release?.().catch(() => {});
+      jobs.delete(c.id); paint(c.id, true);
+    }
+  });
+}
+function explain(e, c) {
+  if (e.name !== 'TooLongError') return e.message || String(e);
+  return { system: "The system prompt is too long for this model's memory. Shorten it, or pick a model with more memory.",
+    pins: "The pinned messages fill the model's memory. Unpin some of them.",
+    context: "This model's memory is too small to sum up the chat. Raise it in Settings.",
+  }[e.what] || "Your message is too long for this model's memory. Send it in smaller pieces.";
+}
+
+function editSummary(c, p, done) {
+  const t = h('textarea.field', { value: p.summary, rows: 12, ariaLabel: 'Summary' });
+  sheet('Summary', h('div.stack', {}, h('p.sub', {}, 'The model reads this in place of the earlier messages. Your earlier messages stay in the chat.'), t,
+    h('button.primary', { onclick: () => { p.summary = t.value.trim(); p.rough = false; saveChat(c); closeSheet(); done(); } }, 'Save')));
+}
+
+function chatMenu(c, done) {
+  const name = h('input.field', { value: c.title, placeholder: 'Name of this chat', ariaLabel: 'Name of this chat', onchange: () => { c.title = name.value.trim(); saveChat(c); done(); } });
+  sheet('This chat', h('div.stack', {}, name, group(
+    row({ title: 'Sum up now', sub: 'Carry on with a summary before the memory is full', onclick: async () => {
+      if (jobs.has(c.id) || messages(c).length < 4) return toast('There is too little to sum up yet.');
+      closeSheet(); const job = { status: 'Summing up…', text: '', ac: new AbortController() }; jobs.set(c.id, job); done(true);
+      queue = queue.then(async () => {
+        try { await engineFor(c).ready(c, opts(c), (t) => { job.status = t; paint(c.id); }); await carryOn(c, { signal: job.ac.signal }); const n = await measure(c); c.fill = n.tokens / n.ctx; await saveChat(c); }
+        catch (e) { if (e.name === 'TooLongError') toast('There is too little to sum up yet.'); else fail(e); }
+        finally { jobs.delete(c.id); paint(c.id, true); }
+      });
+    } }),
+    row({ title: 'See what the model gets', sub: 'The system prompt, the notes and the recent messages, exactly as they are sent', onclick: () => seePrompt(c) }),
+    row({ title: 'Take notes from this chat', sub: c.kind === 'phone' ? 'They stay on this phone' : 'OpenRouter chats can read them',
+      right: h('input.sw', { type: 'checkbox', role: 'switch', checked: !c.noMemory, ariaLabel: 'Take notes from this chat', onchange: (e) => { c.noMemory = !e.target.checked; for (const p of c.parts) p.noteIds = null; saveChat(c); } }) }),
+    row({ title: 'Choose another system prompt', onclick: () => pickPrompt(c) }),
+    row({ title: 'Delete this chat', danger: true, onclick: () => {
+      if (!confirm('Delete this chat for good?')) return;
+      jobs.get(c.id)?.ac.abort(); chats = chats.filter((x) => x !== c); S.del('chats', c.id); go('home'); } }))));
+}
+
+function seePrompt(c) {
+  const list = C.buildMessages(c);
+  sheet('What the model gets', h('div.stack', {}, h('p.sub', {}, list.length ? 'All of this is sent again with every message you write.' : 'Nothing yet. Write a message first.'),
+    ...list.map((m) => h('div.group', {}, h('div.row-body', {}, h('b', {}, { system: 'System prompt and notes', user: 'You', assistant: 'Model' }[m.role]), h('p.sent', {}, m.content))))));
+}
+
+// ------------------------------------------------------------------ memory
+VIEWS.memory = () => {
+  const list = (layer) => notes.filter((n) => n.layer === layer).sort((a, b) => b.updated - a.updated);
+  const item = (n) => row({ dot: n.cloudOk ? 'cloud' : 'phone', title: n.topic || n.text, sub: (n.topic ? n.text + ' · ' : '') + (n.cloudOk ? 'All chats can read this' : 'Phone chats only'), onclick: () => editNote(n) });
+  const me = list('me'), topics = list('topic');
+  return h('div.view', {},
+    h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => go('home') }), h('h1'), h('span.tap')),
+    h('div.scroll', {}, h('h2.big', {}, 'Memory'),
+      h('p.sub', {}, 'New chats start with these notes. What a phone chat teaches the app stays in phone chats and is never sent to OpenRouter.'), h('br'),
+      lab('About you'), me.length ? group(...me.map(item)) : h('p.lab', {}, 'Nothing yet.'),
+      lab('Going on now'), topics.length ? group(...topics.map(item)) : h('p.lab', {}, 'Nothing yet.'),
+      h('br'), group(row({ title: 'Take notes by itself', sub: 'After a few messages, by the model of that chat', right: h('input.sw', { type: 'checkbox', role: 'switch', checked: set.memory, ariaLabel: 'Take notes by itself', onchange: (e) => { set.memory = e.target.checked; saveSet(); } }) }))),
+    h('div.composer', {}, h('button.primary', { onclick: () => editNote(null) }, 'Add a note')));
+};
+function editNote(n) {
+  const text = h('textarea.field', { value: n?.text || '', ariaLabel: 'Note', placeholder: 'For example: I prefer short answers.' });
+  const topic = h('input.field', { value: n?.topic || '', ariaLabel: 'Topic', placeholder: 'Topic, if it is something going on now (optional)' });
+  const learned = n?.from === 'phone';
+  const share = h('input.sw', { type: 'checkbox', role: 'switch', checked: !!n?.cloudOk, disabled: learned, ariaLabel: 'OpenRouter chats may read this' });
+  sheet(n ? 'Note' : 'New note', h('div.stack', {}, text, topic,
+    group(row({ title: 'OpenRouter chats may read this', sub: learned ? 'This came from a phone chat, so it stays on this phone.' : 'Off means only phone chats read it.', right: share })),
+    h('button.primary', { onclick: async () => {
+      const t = text.value.trim(); if (!t) return toast('Write something first.');
+      const x = n || { id: C.newId(), from: 'you' };
+      Object.assign(x, { text: t, topic: topic.value.trim(), layer: topic.value.trim() ? 'topic' : 'me', cloudOk: !learned && share.checked, updated: Date.now() });
+      if (!n) notes.push(x); await saveNote(x); closeSheet(); draw();
+    } }, 'Save'),
+    n && h('button.quiet.danger', { onclick: async () => { notes.splice(notes.indexOf(n), 1); await S.del('notes', n.id); closeSheet(); draw(); } }, 'Forget this')));
+}
+
+// ----------------------------------------------------------- system prompts
+function pickPrompt(c) {
+  const use = (p) => { c.system = p?.text || ''; c.promptId = p?.id || null; c.promptName = p?.name || ''; saveChat(c); closeSheet(); draw(); };
+  sheet('System prompt', [h('button.primary', { onclick: () => go('edit', { chat: c.id, blank: true }) }, 'Write a new one'), h('br'),
+    group(...prompts.map((p) => row({ title: p.name, sub: h('span.sub.one', {}, p.text), onclick: () => use(p) })), row({ title: 'No system prompt', onclick: () => use(null) }))]);
+}
+VIEWS.prompts = () => h('div.view', {},
+  h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => go('home') }), h('h1'), h('button.tap', { onclick: () => fromFiles().then((n) => n && draw()) }, 'From files')),
+  h('div.scroll', {}, h('h2.big', {}, 'System prompts'),
+    h('p.sub', {}, 'A system prompt tells the model how to behave. Write one here, or bring in notes from Files, such as your Obsidian folder.'), h('br'),
+    prompts.length ? group(...[...prompts].sort((a, b) => b.updated - a.updated).map((p) => row({ title: p.name, sub: h('span.sub.one', {}, p.text), onclick: () => go('edit', { id: p.id }) }))) : null),
+  h('div.composer', {}, h('button.primary', { onclick: () => go('edit', {}) }, 'New prompt')));
+
+const chooseFiles = (accept, multiple) => new Promise((ok) => {
+  const i = h('input', { type: 'file', accept, multiple, hidden: true });
+  i.addEventListener('change', () => { ok([...i.files]); i.remove(); }); i.addEventListener('cancel', () => { ok([]); i.remove(); });
+  document.body.append(i); i.click();
+});
+const TEXTY = '.md,.markdown,.txt,text/plain,text/markdown';
+async function fromFiles() {
+  let n = 0;
+  for (const f of await chooseFiles(TEXTY, true)) {
+    const text = stripFrontMatter(await f.text()); if (!text) continue;
+    const p = { id: C.newId(), name: f.name.replace(/\.(md|markdown|txt)$/i, ''), text };
+    await savePrompt(p); prompts.push(p); n++;
+  }
+  if (n) toast(n === 1 ? 'Added one prompt' : `Added ${n} prompts`);
+  return n;
+}
+
+VIEWS.edit = () => {
+  const c = view.chat && chats.find((x) => x.id === view.chat);
+  const p = view.blank ? null : prompts.find((x) => x.id === (view.id || c?.promptId));
+  const where = `${view.id || ''}|${view.chat || ''}|${view.blank ? 'new' : ''}`;
+  const was = { name: p?.name || (c && !view.blank ? c.promptName : '') || '', text: c && !view.blank ? c.system : p?.text || '' };
+  const start = set.draft?.where === where ? set.draft : was;
+  const undo = [];
+  const name = h('input.edit-name', { value: start.name, placeholder: 'Name (optional)', ariaLabel: 'Name of the prompt' });
+  const text = h('textarea.edit-text', { value: start.text, ariaLabel: 'System prompt', autocapitalize: 'sentences',
+    placeholder: 'Tap here, then tap the microphone on the keyboard and say how the model should behave.\n\nFor example: "You are my English coach. Correct my grammar first, then answer."' });
+  const info = h('p.count');
+  const undoB = h('button', { onclick: () => { if (!undo.length) return; text.value = undo.pop(); touch(); } }, 'Undo');
+  let t;
+  const touch = () => {
+    const n = C.estimateTokens(text.value);
+    const ctx = !c ? set.phoneCtx : c.kind === 'phone' ? set.phoneCtx : Math.min(c.model?.ctx || 1e9, set.cloudCtx);
+    const share = Math.round((n / ctx) * 100);
+    info.classList.toggle('over', share > 40);
+    info.textContent = !n ? 'Your draft is kept while you type.' : share > 40 ? `This fills about ${share}% of the model's memory. Under 25% works better.` : `Uses about ${Math.max(1, share)}% of the model's memory.`;
+    undoB.disabled = !undo.length;
+    clearTimeout(t); t = setTimeout(() => { set.draft = { where, name: name.value, text: text.value }; saveSet(); }, 300);
+  };
+  const add = (s) => { undo.push(text.value); const a = text.value.trimEnd(); text.value = a ? a + '\n' + s : s; touch(); text.scrollTop = text.scrollHeight; };
+  text.addEventListener('input', touch); name.addEventListener('input', touch);
+  const out = () => { clearTimeout(t); set.draft = null; saveSet(); c ? go('chat', { id: c.id }) : go('prompts'); };
+  const changed = () => text.value !== was.text || name.value !== was.name;
+  const save = async () => {
+    const body = text.value.trim(); if (!body) return toast('Write something first.');
+    const q = p || { id: C.newId() };
+    q.text = body; q.name = name.value.trim() || body.replace(/\s+/g, ' ').slice(0, 40);
+    if (!p) prompts.push(q);
+    await savePrompt(q);
+    if (c) { c.system = q.text; c.promptId = q.id; c.promptName = q.name; await saveChat(c); }
+    out();
+  };
+  view.ready = () => { touch(); if (!start.text) text.focus(); };
+  return h('div.view', {},
+    h('div.bar', {}, h('button.tap', { onclick: () => { if (!changed() || confirm('Leave without saving?')) out(); } }, 'Cancel'), name, h('button.tap.strong', { onclick: save }, 'Save')),
+    text, info,
+    h('div.tools', {},
+      h('button', { onclick: () => navigator.clipboard.readText().then((s) => s && add(s), () => toast('Safari did not allow pasting.')) }, 'Paste'),
+      h('button', { onclick: async () => { const [f] = await chooseFiles(TEXTY); if (f) { add(stripFrontMatter(await f.text())); if (!name.value) name.value = f.name.replace(/\.\w+$/, ''); touch(); } } }, 'From a file'),
+      h('button', { onclick: () => sheet('Add a line', group(...LINES.map((l) => row({ title: l, onclick: () => { closeSheet(); add(l); } })))) }, 'Add a line'),
+      undoB,
+      h('button', { onclick: () => { if (text.value) { undo.push(text.value); text.value = ''; touch(); text.focus(); } } }, 'Clear'),
+      p && h('button.danger', { onclick: async () => { if (!confirm('Delete this prompt for good?')) return; prompts = prompts.filter((x) => x !== p); await S.del('prompts', p.id); if (c) c.promptId = null; out(); } }, 'Delete')));
+};
+
+// ------------------------------------------------------------------ models
+async function models(kind, c) {
+  const fresh = !c || !messages(c).length;
+  const choose = (k, m) => {
+    if (!c) return;
+    c.kind = k; c.model = m; c.fill = 0; c.cal = 1; c.error = null; if (messages(c).length) saveChat(c); closeSheet(); draw();
+  };
+  const body = h('div');
+  const tabs = h('div.tabs', {}, ...['phone', 'cloud'].map((k) => h('button.' + k, { ariaPressed: String(k === kind), disabled: !fresh && k !== kind, onclick: () => models(k, c) }, k === 'phone' ? 'On this phone' : 'OpenRouter')));
+  sheet(c ? 'Choose a model' : 'Models', body, tabs);
+  if (kind === 'phone') await phoneList(body, c, choose, fresh); else await cloudList(body, c, choose, fresh);
+}
+
+async function phoneList(body, c, choose, fresh) {
+  let have = [];
+  try { have = await phone.downloaded(); } catch (e) { fail(e); }
+  const known = (url) => PHONE_MODELS.find((m) => url.includes('/' + m.repo + '/'));
+  const nameOf = (url) => known(url)?.name || decodeURIComponent(url.split('/').pop()).replace(/\.gguf$/i, '');
+  const again = () => body.isConnected && phoneList(body, c, choose, fresh);
+  const get = async (repo, name) => {
+    if (downloads.has(repo)) return;
+    const d = { name, loaded: 0, total: 0, ac: new AbortController() }; downloads.set(repo, d); again();
+    let lock;
+    try {
+      const f = await phone.findFile(repo);
+      if (f.size > TOO_BIG && !confirm(`${name} is ${mb(f.size)}. Safari will most likely close the app when it loads. Download it anyway?`)) return;
+      const { quota, usage } = await navigator.storage.estimate().catch(() => ({}));
+      if (quota && quota - usage < f.size * 1.05) throw new Error(`There isn't enough free space for ${mb(f.size)}.`);
+      d.total = f.size; again(); lock = await navigator.wakeLock?.request('screen').catch(() => null);
+      S.askToKeep();
+      await phone.download(f.url, { signal: d.ac.signal, onProgress: (l, t) => {
+        d.loaded = l; d.total = t || f.size;
+        const b = document.querySelector(`progress[data-r="${CSS.escape(repo)}"]`);
+        if (b) { b.max = d.total; b.value = l; b.nextSibling.textContent = `${mb(l)} of ${mb(d.total)}. Keep the app open.`; } } });
+      toast(name + ' is ready');
+    } catch (e) { fail(e); } finally { downloads.delete(repo); lock?.release?.().catch(() => {}); again(); }
+  };
+  const ready = have.map((m) => row({ dot: 'phone', title: nameOf(m.url), sub: mb(m.size) + (c?.model?.id === m.url ? ' · in use' : ''),
+    onclick: c ? () => choose('phone', { id: m.url, name: nameOf(m.url) }) : undefined,
+    right: h('span.tap.danger', { role: 'button', tabIndex: 0, onclick: async (e) => { e.stopPropagation(); if (!confirm(`Delete ${nameOf(m.url)} from this phone?`)) return; await phone.remove(m.url).catch(fail); again(); } }, 'Delete') }));
+  const rest = PHONE_MODELS.filter((k) => !have.some((m) => m.url.includes('/' + k.repo + '/')));
+  const extra = [...downloads].filter(([r]) => !PHONE_MODELS.some((k) => k.repo === r)).map(([repo, d]) => ({ repo, name: d.name, note: '' }));
+  const repo = h('input.field', { placeholder: 'maker/model-GGUF', autocapitalize: 'off', autocomplete: 'off', spellcheck: false, ariaLabel: 'Hugging Face model' });
+  body.replaceChildren(
+    fastBuild() ? '' : h('p.sub', {}, 'Phone models run slowly on this version of iOS. Version 27.3 or later is much faster.'),
+    ready.length ? h('div', {}, lab(c ? 'Tap one to use it' : 'On this phone'), group(...ready)) : '',
+    rest.length || extra.length ? lab('Download once, then use it with no internet') : '',
+    ...[...rest, ...extra].map((k) => { const d = downloads.get(k.repo); return h('div.group', {}, h('div.row-body.stack', {},
+      h('div', {}, h('b', {}, k.name), k.size ? h('span.sub', {}, ' ' + mb(k.size)) : null), k.note && h('p.sub', {}, k.note),
+      d ? h('div', {}, h('progress', { max: d.total || 1, value: d.loaded, 'data-r': k.repo }), h('p.sub', {}, d.total ? `${mb(d.loaded)} of ${mb(d.total)}. Keep the app open.` : 'Finding the file…'), h('button.quiet', { onclick: () => d.ac.abort() }, 'Stop'))
+        : h('button.quiet', { onclick: () => get(k.repo, k.name) }, 'Download'))); }),
+    h('details', {}, h('summary.sub', {}, 'Another model'), h('div.stack', {}, h('p.sub', {}, 'Any GGUF model on Hugging Face, best under 600 MB. Or a .gguf file from the Files app.'), repo,
+      h('button.quiet', { onclick: () => { const r = repo.value.trim().replace(/^https:\/\/huggingface\.co\//, '').split('/').slice(0, 2).join('/'); r && get(r, r.split('/').pop()); } }, 'Download it'),
+      h('button.quiet', { onclick: async () => { const [f] = await chooseFiles('.gguf,application/octet-stream'); if (!f) return; try { toast('Copying the file…'); await phone.importFile(f); again(); } catch (e) { fail(e); } } }, 'Choose a .gguf file'))));
+}
+
+async function cloudList(body, c, choose) {
+  if (!set.key) { body.replaceChildren(h('div.stack', {}, h('p', {}, 'OpenRouter needs your own key. You add it once, in Settings.'), h('button.primary', { onclick: () => go('settings') }, 'Open Settings'))); return; }
+  body.replaceChildren(h('p.sub', {}, 'Getting the list of models…'));
+  let list; try { list = await cloud.models(); } catch (e) { body.replaceChildren(h('p', {}, e.message || "I couldn't reach OpenRouter.")); return; }
+  const out = h('div');
+  const q = h('input.field', { type: 'search', placeholder: 'Search models', ariaLabel: 'Search models', autocapitalize: 'off', oninput: () => show() });
+  const price = (m) => (m.inPrice || m.outPrice ? `$${+m.inPrice.toFixed(2)} in, $${+m.outPrice.toFixed(2)} out per million tokens` : 'Free');
+  const item = (m) => row({ dot: 'cloud', title: m.name, sub: price(m), onclick: c && (() => { set.recentCloud = [m.id, ...set.recentCloud.filter((x) => x !== m.id)].slice(0, 6); saveSet(); choose('cloud', { id: m.id, name: m.name, ctx: m.ctx }); }) });
+  const show = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const recent = words.length ? [] : set.recentCloud.map((id) => list.find((m) => m.id === id)).filter(Boolean);
+    const hits = list.filter((m) => words.every((w) => (m.name + ' ' + m.id).toLowerCase().includes(w))).slice(0, 60);
+    out.replaceChildren(recent.length ? h('div', {}, lab('Used lately'), group(...recent.map(item))) : '', hits.length ? group(...hits.map(item)) : h('p.sub', {}, 'No model has that name.'));
+  };
+  body.replaceChildren(q, h('br'), h('br'), out); show();
+}
+
+// ---------------------------------------------------------------- settings
+VIEWS.settings = () => {
+  const key = h('input.field', { type: 'password', value: set.key, placeholder: 'sk-or-…', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, ariaLabel: 'OpenRouter key' });
+  const note = h('p.sub', { role: 'status' }, set.key ? 'A key is saved on this phone.' : 'No key yet.');
+  const saveKey = async () => {
+    const k = key.value.trim(); note.textContent = 'Checking…';
+    if (!k) { set.key = cloud.key = ''; await saveSet(); note.textContent = 'The key is gone from this phone.'; return; }
+    try { const r = await cloud.checkKey(k); set.key = cloud.key = k; await saveSet(); S.askToKeep();
+      note.textContent = 'The key works.' + (r.left != null ? ` $${(+r.left).toFixed(2)} left on its limit.` : r.limit == null ? ' It has no spending limit. You can set one on OpenRouter.' : ''); }
+    catch (e) { note.textContent = e.message; }
+  };
+  const pick = (k, vals, fmt) => h('select', { ariaLabel: k, onchange: (e) => { set[k] = +e.target.value; saveSet(); } }, ...vals.map((v) => h('option', { value: v, selected: v === set[k] }, fmt(v))));
+  const flip = (k, fn) => h('input.sw', { type: 'checkbox', role: 'switch', checked: set[k], ariaLabel: k, onchange: (e) => { set[k] = e.target.checked; fn?.(); saveSet(); } });
+  const backup = async () => {
+    const f = new File([JSON.stringify(await S.exportAll())], `tsuzuki-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' });
+    if (navigator.canShare?.({ files: [f] })) return navigator.share({ files: [f] }).catch(fail);
+    const a = h('a', { href: URL.createObjectURL(f), download: f.name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+  };
+  const restore = async () => {
+    const [f] = await chooseFiles('.json,application/json'); if (!f) return;
+    try { const n = await S.importAll(JSON.parse(await f.text())); await loadAll(); toast(`Brought back ${n.chats} chats, ${n.prompts} prompts and ${n.notes} notes`); } catch (e) { toast(e instanceof SyntaxError ? 'That is not a Tsuzuki backup file.' : e.message); }
+  };
+  return h('div.view', {},
+    h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => go('home') }), h('h1'), h('span.tap')),
+    h('div.scroll', {}, h('h2.big', {}, 'Settings'),
+      lab('OpenRouter'), h('div.group', {}, h('div.row-body.stack', {}, key,
+        h('button.quiet', { onclick: () => navigator.clipboard.readText().then((s) => { key.value = s.trim(); saveKey(); }, () => toast('Safari did not allow pasting.')) }, 'Paste my key'),
+        h('button.primary', { onclick: saveKey }, 'Save and check'), note),
+        row({ title: 'Only companies that keep nothing', sub: 'Uses zero data retention. Some models are not offered this way.', right: flip('zdr', () => { cloud.zdr = set.zdr; }) }),
+        row({ title: 'Sum up after', sub: 'Every message resends the chat, so a smaller number costs less.', right: pick('cloudCtx', [8192, 16384, 32768, 65536, 131072], (v) => Math.round(v / 1000) + 'k tokens') })),
+      lab('On this phone'), group(
+        row({ title: 'Models', sub: 'Download or delete', onclick: () => models('phone') }),
+        row({ title: 'Memory for each chat', sub: 'More memory means fewer summaries. If the app closes by itself, make it smaller.', right: pick('phoneCtx', [2048, 4096, 8192], (v) => Math.round(v / 1000) + 'k tokens') }),
+        row({ title: 'Use the graphics chip', sub: 'Faster. Turn it off if answers come out garbled.', right: flip('gpu') })),
+      lab('Your chats'), group(
+        row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
+        row({ title: 'Bring back a backup', onclick: restore })),
+      h('p.sub', {}, 'Tsuzuki 0.1. Phone models run on wllama and llama.cpp (MIT license).')));
+};
+
+// ------------------------------------------------------------------- start
+async function loadAll() {
+  set = { ...DEFAULTS, ...(await S.get('settings', 'main')) };
+  [chats, prompts] = [await S.all('chats'), await S.all('prompts')];
+  notes.splice(0, notes.length, ...(await S.all('notes')));
+  cloud.key = set.key; cloud.zdr = set.zdr;
+  if (!set.seeded) {
+    for (const [name, text] of STARTERS) { const p = { id: C.newId(), name, text }; await savePrompt(p); prompts.push(p); }
+    set.seeded = true; await saveSet();
+  }
+}
+async function start() {
+  if ('serviceWorker' in navigator) {
+    try {
+      await navigator.serviceWorker.register('./sw.js');
+      // The first visit has no worker yet. Load once more so the app gets its headers.
+      if (!window.crossOriginIsolated && !sessionStorage.getItem('again')) {
+        await navigator.serviceWorker.ready; sessionStorage.setItem('again', '1'); location.reload(); return;
+      }
+    } catch { /* works without it, only slower and not offline */ }
+  }
+  const stuck = localStorage.getItem(GUARD);
+  if (stuck) { localStorage.removeItem(GUARD); crashNote = `The app closed while ${stuck} was loading. That usually means the model is too big for Safari.`; }
+  await loadAll(); draw();
+}
+addEventListener('pagehide', () => { const c = view.name === 'chat' && chats.find((x) => x.id === view.id); if (c && messages(c).length) saveChat(c); });
+start().catch((e) => { $('app').textContent = 'Tsuzuki could not start: ' + (e.message || e); });
