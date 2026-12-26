@@ -27,7 +27,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 
 ## For developers
 
-Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-5` is 0.5), or phones keep the old version. The version is shown at the top of every screen.
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-6` is 0.6), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
 
     node --test tests/*.test.mjs
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright

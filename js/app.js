@@ -7,7 +7,7 @@ import { reply, carryOn, measure, takeNotes, newSince, notes } from './session.j
 import * as V from './voice.js';
 import * as K from './kokoro.js';
 
-const VERSION = '0.5'; // on every screen. 0.5 goes with tsuzuki-5 in sw.js: raise both together
+const VERSION = '0.6'; // on every screen. 0.6 goes with tsuzuki-6 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -78,14 +78,21 @@ const LINES = ['Answer in English.', '日本語で答えてください。', 'Ke
 // ------------------------------------------------------------------ screen
 let paint = () => {};
 function go(name, extra = {}) { V.stopSpeaking(); view = { name, ...extra }; closeSheet(); draw(); }
-function draw() { mic?.cancel(); mic = null; paint = () => {}; const v = VIEWS[view.name](); v.prepend(h('p.ver', {}, 'Tsuzuki ' + VERSION)); $('app').replaceChildren(v); view.ready?.(); }
+// At the bottom, because the iPhone blurs the top edge of the screen.
+const verLine = () => h('p.ver', {}, 'Tsuzuki ' + VERSION);
+/** A new version is ready: show it as soon as nothing can be lost, which is on the list of chats. */
+let newer = false;
+function freshen() {
+  if (newer && view.name === 'home' && !sheetEl && !jobs.size && !downloads.size && !kokoroJob) { newer = false; location.reload(); }
+}
+function draw() { mic?.cancel(); mic = null; paint = () => {}; const v = VIEWS[view.name](); v.append(verLine()); $('app').replaceChildren(v); view.ready?.(); freshen(); }
 let sheetEl = null;
 function closeSheet() { sheetEl?.remove(); sheetEl = null; }
 function sheet(title, body, extra) {
   closeSheet();
   sheetEl = h('div.sheet-wrap', { onclick: (e) => e.target === sheetEl && closeSheet() },
     h('div.sheet', { role: 'dialog', ariaModal: 'true', ariaLabel: title },
-      h('div.bar', {}, h('span.tap'), h('h1', {}, title), h('button.tap.strong', { onclick: closeSheet }, 'Done')), extra, h('div.scroll', {}, body)));
+      h('div.bar', {}, h('span.tap'), h('h1', {}, title), h('button.tap.strong', { onclick: closeSheet }, 'Done')), extra, h('div.scroll', {}, body), verLine()));
   $('layer').append(sheetEl);
 }
 const row = ({ dot, title, sub, right, onclick, danger }) => h(onclick ? 'button.row' : 'div.row', { onclick },
@@ -724,7 +731,11 @@ async function loadAll() {
 async function start() {
   if ('serviceWorker' in navigator) {
     try {
-      await navigator.serviceWorker.register('./sw.js');
+      const had = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { newer = true; freshen(); } });
+      const reg = await navigator.serviceWorker.register('./sw.js');
+      // An app on the home screen can stay open for days, so it also looks when it comes back to the front.
+      addEventListener('visibilitychange', () => { if (!document.hidden) { reg.update().catch(() => {}); freshen(); } });
       // The first visit has no worker yet. Load once more so the app gets its headers.
       if (!window.crossOriginIsolated && !sessionStorage.getItem('again')) {
         await navigator.serviceWorker.ready; sessionStorage.setItem('again', '1'); location.reload(); return;
