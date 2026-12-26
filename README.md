@@ -18,6 +18,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - With an OpenRouter voice, the answer's text goes to OpenRouter and the voice company, and each reading is paid from your OpenRouter credit. Only OpenRouter chats can use them; phone chats always use the phone's voices.
 - The downloaded Kokoro voice runs on the phone, in a worker that can only reach the app's own address. The text stays there.
 - Voice typing uses the browser's speech recognition, which may send the sound to Apple (in Safari), also in phone chats. The app asks before the first use. The keyboard's microphone is the other way to dictate.
+- **Lock with Face ID** (in Settings) hides the app when it opens and after a minute away. The phone does the check with a passkey and only answers yes or no. It keeps other people from looking; it does not encrypt what is saved.
 
 ## Good to know
 
@@ -27,7 +28,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 
 ## For developers
 
-Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-6` is 0.6), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-7` is 0.7), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
 
     node --test tests/*.test.mjs
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright

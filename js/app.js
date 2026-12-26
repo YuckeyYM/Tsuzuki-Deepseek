@@ -6,8 +6,9 @@ import * as M from './memory.js';
 import { reply, carryOn, measure, takeNotes, newSince, notes } from './session.js';
 import * as V from './voice.js';
 import * as K from './kokoro.js';
+import * as L from './lock.js';
 
-const VERSION = '0.6'; // on every screen. 0.6 goes with tsuzuki-6 in sw.js: raise both together
+const VERSION = '0.7'; // on every screen. 0.7 goes with tsuzuki-7 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -30,6 +31,7 @@ const I = {
   cloud: svg('<path d="M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 9.5 4.3 4.3 0 0 1 17.5 18z"/>'),
   back: svg('<path d="M15 5l-7 7 7 7"/>'), gear: svg('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
   send: svg('<path d="M12 19V5M6 11l6-6 6 6"/>'), stop: svg('<rect x="7" y="7" width="10" height="10" rx="1.5"/>'),
+  shut: svg('<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   more: svg('<path d="M5 12h.01M12 12h.01M19 12h.01"/>'), note: svg('<path d="M6 3h9l4 4v14H6zM9 12h7M9 16h5"/>'),
   bin: svg('<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10.5 11v5M13.5 11v5"/>'),
   mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>'),
@@ -44,7 +46,7 @@ const fail = (e) => { if (e?.name !== 'AbortError') toast(e?.message || String(e
 
 // ------------------------------------------------------------------- state
 const DEFAULTS = { key: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true,
-  speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false, tts: '', ttsEn: '', ttsJa: '' };
+  speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false, tts: '', ttsEn: '', ttsJa: '', lock: false, lockKey: '', lockUser: '' };
 let set = { ...DEFAULTS }, chats = [], prompts = [], view = { name: 'home' };
 const jobs = new Map();       // chat id -> { status, text, ac }
 let queue = Promise.resolve(); // one model call at a time, over all chats
@@ -145,6 +147,54 @@ function voiceFirst(then) {
 V.onSpeaking(() => { if (view.name === 'chat') paint(view.id, true); });
 V.onVoices(() => { if (view.name === 'settings' && !sheetEl) draw(); });
 addEventListener('visibilitychange', () => { if (document.hidden) { mic?.cancel(); V.stopSpeaking(); } });
+
+// ------------------------------------------------------------------- lock
+// It lies over the app instead of replacing it, so what you were writing is still there afterwards.
+let cover = null, locked = false, leftAt = 0;
+function hideApp() {
+  if (!cover) { document.activeElement?.blur?.(); cover = h('div.cover', { role: 'dialog', ariaModal: 'true', ariaLabel: 'Tsuzuki is locked' }); document.body.append(cover); document.body.classList.add('covered'); }
+  cover.replaceChildren(h('span.shut', { html: I.shut }), h('h2.big', {}, 'Tsuzuki'));
+}
+function showApp() { locked = false; cover?.remove(); cover = null; document.body.classList.remove('covered'); }
+function lockApp() {
+  locked = true; hideApp();
+  const note = h('p.sub', { role: 'status' });
+  const open = h('button.primary', { onclick: async () => {
+    open.disabled = true; note.textContent = '';
+    try { await L.check(set.lockKey); showApp(); } catch (e) { note.textContent = e.message; } finally { open.disabled = false; }
+  } }, 'Unlock');
+  cover.append(h('div.stack', {}, open, note, h('button.quiet', { onclick: cantOpen }, "I can't unlock it")), verLine());
+}
+function cantOpen() {
+  hideApp();
+  const note = h('p.sub', { role: 'status' });
+  cover.append(h('div.stack', {}, h('p', {}, 'Face ID needs the passkey “Tsuzuki lock” in the Passwords app of this phone. Without it, the only way in is to start again with an empty app.'),
+    h('button.primary', { onclick: lockApp }, 'Back'),
+    h('button.quiet.danger', { onclick: async () => {
+      if (!confirm('Delete all chats, system prompts, notes and your OpenRouter key from this phone for good? Only a backup file can bring the chats back.')) return;
+      for (const j of jobs.values()) j.ac.abort();
+      chats = [];
+      try { await S.wipe(); location.reload(); } catch (e) { note.textContent = "It didn't work: " + (e?.message || e); }
+    } }, 'Delete everything and start again'), note), verLine());
+}
+addEventListener('visibilitychange', () => {
+  if (!set.lock || locked) return;
+  if (document.hidden) { leftAt = Date.now(); hideApp(); } // also hides the chat in the app switcher
+  else if (L.tooLong(leftAt, Date.now())) lockApp(); else showApp();
+});
+/** Turns the lock on only after it opened once, so nobody gets locked out by a passkey that doesn't work. */
+async function lockOn(done) {
+  let made;
+  try { made = await L.create(set.lockUser); } catch (e) { fail(e); return done(); }
+  set.lockUser = made.user; await saveSet(); // stopping halfway leaves no spare passkey: the next try replaces it
+  const note = h('p.sub', { role: 'status' });
+  sheet('Lock with Face ID', h('div.stack', {}, h('p', {}, 'One more time, to make sure that it opens. After this, the lock is on.'),
+    h('button.primary', { onclick: async () => {
+      try { await L.check(made.key); } catch (e) { note.textContent = e.message; return; }
+      set.lock = true; set.lockKey = made.key; await saveSet(); closeSheet(); done(); toast('The lock is on.');
+    } }, 'Try Face ID'), note));
+  done();
+}
 
 const VIEWS = {};
 
@@ -337,7 +387,7 @@ function answer(c) {
         carried: () => { saveChat(c); paint(c.id, true); },
       }, job.ac.signal);
       await saveChat(c);
-      if (set.speak && view.name === 'chat' && view.id === c.id && !document.hidden) readOut(c, said);
+      if (set.speak && view.name === 'chat' && view.id === c.id && !document.hidden && !cover) readOut(c, said);
       c.noted = null;
       if (c.kind === 'phone' && newSince(c) >= 4 && !c.noMemory && set.memory) { job.text = ''; paint(c.id, true); st('Taking notes…'); }
       await remember(c, 4, job.ac.signal);
@@ -603,6 +653,13 @@ VIEWS.settings = () => {
     const [f] = await chooseFiles('.json,application/json'); if (!f) return;
     try { const n = await S.importAll(JSON.parse(await f.text())); await loadAll(); toast(`Brought back ${n.chats} chats, ${n.prompts} prompts and ${n.notes} notes`); } catch (e) { toast(e instanceof SyntaxError ? 'That is not a Tsuzuki backup file.' : e.message); }
   };
+  const sw = h('input.sw', { type: 'checkbox', role: 'switch', checked: set.lock, ariaLabel: 'Lock with Face ID', onchange: async () => {
+    const look = () => { sw.checked = set.lock; sw.disabled = false; };
+    if (sw.checked) { sw.disabled = true; return lockOn(look); }
+    set.lock = false; await saveSet(); look();
+  } });
+  const lockRow = row({ title: 'Lock with Face ID', sub: 'When you open the app, or come back after a minute. Your phone passcode works too. It hides the app from other people, but does not encrypt what is saved.', right: sw });
+  lockRow.hidden = !set.lock; L.canLock().then((y) => { lockRow.hidden = !y && !set.lock; });
   return h('div.view', {},
     h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => go('home') }), h('h1'), h('span.tap')),
     h('div.scroll', {}, h('h2.big', {}, 'Settings'),
@@ -618,7 +675,7 @@ VIEWS.settings = () => {
       V.canSpeak || V.canListen ? voiceSettings(flip) : null,
       lab('Your chats'), group(
         row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
-        row({ title: 'Bring back a backup', onclick: restore })),
+        row({ title: 'Bring back a backup', onclick: restore }), lockRow),
       h('p.sub', {}, 'Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3).')));
 };
 
@@ -738,13 +795,15 @@ async function start() {
       addEventListener('visibilitychange', () => { if (!document.hidden) { reg.update().catch(() => {}); freshen(); } });
       // The first visit has no worker yet. Load once more so the app gets its headers.
       if (!window.crossOriginIsolated && !sessionStorage.getItem('again')) {
-        await navigator.serviceWorker.ready; sessionStorage.setItem('again', '1'); location.reload(); return;
+        await navigator.serviceWorker.ready; sessionStorage.setItem('again', '1'); location.reload();
+        await new Promise((r) => setTimeout(r, 3000)); // a browser may ignore the reload: then start as it is, not with an empty screen
       }
     } catch { /* works without it, only slower and not offline */ }
   }
   const stuck = localStorage.getItem(GUARD);
   if (stuck) { localStorage.removeItem(GUARD); crashNote = `The app closed while ${stuck} was loading. That usually means the model is too big for Safari.`; }
   await loadAll();
+  if (set.lock) lockApp();
   if (localStorage.getItem(K.GUARD)) {
     localStorage.removeItem(K.GUARD);
     if (set.voiceEn.startsWith(KOKORO)) { set.voiceEn = ''; await saveSet(); voiceNote = 'The app closed while the Kokoro voice was starting. That usually means Safari ran out of memory, so the phone voice is back. You can choose Kokoro again in Settings.'; }

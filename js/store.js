@@ -21,6 +21,8 @@ export const all = (s) => run(s, 'readonly', (o) => o.getAll());
 // JSON round trip: takes a snapshot, so later edits can't change what is being saved.
 export const put = (s, k, v) => { const copy = JSON.parse(JSON.stringify(v)); return run(s, 'readwrite', (o) => o.put(copy, k)); };
 export const del = (s, k) => run(s, 'readwrite', (o) => o.delete(k));
+/** Empties the app. Downloaded models and voices are not in here, so they stay. */
+export const wipe = async () => { for (const s of STORES) await run(s, 'readwrite', (o) => o.clear()); };
 
 export async function askToKeep() {
   try { return (await navigator.storage.persisted()) || (await navigator.storage.persist()); } catch { return false; }
