@@ -1,6 +1,6 @@
 // Lets the app open with no internet, and gives Safari the two headers that let
 // a phone model use more than one processor core (GitHub Pages can't send them).
-const V = 'tsuzuki-4';
+const V = 'tsuzuki-5';
 const KOKORO = 'kokoro-runtime-1.2.1'; // the downloaded voice's program stays here when the app gets a new version
 const SHELL = ['./', 'app.css', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png',
   'js/app.js', 'js/continuity.js', 'js/engines.js', 'js/memory.js', 'js/session.js', 'js/store.js', 'js/text.js', 'js/voice.js', 'js/kokoro.js', 'js/kokoro-worker.js'];

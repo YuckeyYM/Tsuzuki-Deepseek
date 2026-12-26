@@ -15,6 +15,9 @@ button:disabled{opacity:.4}
 .tap.strong{font-weight:700}
 .tap svg,.send svg,.mic svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .scroll{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 16px calc(20px + env(safe-area-inset-bottom))}
+.ver{flex:none;text-align:center;font-size:12px;line-height:16px;padding-top:2px;color:var(--soft)}
+.withbin{display:flex;align-items:center}.withbin .row{flex:1;min-width:0}.withbin+.withbin{border-top:1px solid var(--line)}
+.tap.bin{flex:none;align-self:stretch;min-width:52px;color:var(--soft)}
 .big{font-size:30px;font-weight:700;letter-spacing:-.02em;margin:4px 0 14px}
 .sub{color:var(--soft);font-size:15px}
 .group{background:var(--card);border-radius:16px;overflow:hidden;margin:0 0 20px}

@@ -7,6 +7,8 @@ import { reply, carryOn, measure, takeNotes, newSince, notes } from './session.j
 import * as V from './voice.js';
 import * as K from './kokoro.js';
 
+const VERSION = '0.5'; // on every screen. 0.5 goes with tsuzuki-5 in sw.js: raise both together
+
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
 function h(sel, props, ...kids) {
@@ -29,6 +31,7 @@ const I = {
   back: svg('<path d="M15 5l-7 7 7 7"/>'), gear: svg('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
   send: svg('<path d="M12 19V5M6 11l6-6 6 6"/>'), stop: svg('<rect x="7" y="7" width="10" height="10" rx="1.5"/>'),
   more: svg('<path d="M5 12h.01M12 12h.01M19 12h.01"/>'), note: svg('<path d="M6 3h9l4 4v14H6zM9 12h7M9 16h5"/>'),
+  bin: svg('<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10.5 11v5M13.5 11v5"/>'),
   mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>'),
   loud: svg('<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path d="M15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10"/>'),
   hush: svg('<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path d="M16 10l4 4M20 10l-4 4"/>'),
@@ -48,7 +51,16 @@ let queue = Promise.resolve(); // one model call at a time, over all chats
 const downloads = new Map();  // url -> { name, loaded, total, ac }
 
 const saveSet = () => S.put('settings', 'main', set);
-const saveChat = (c) => { c.updated = Date.now(); return S.put('chats', c.id, c); };
+// A deleted chat stays deleted, also when its answer was still being written.
+const alive = (c) => chats.some((x) => x.id === c.id);
+const saveChat = async (c) => { if (!alive(c)) return; c.updated = Date.now(); await S.put('chats', c.id, c); };
+async function deleteChat(c) {
+  if (!confirm(`Delete “${c.title || 'New chat'}” for good? What the app noted from it stays in Memory.`)) return;
+  chats = chats.filter((x) => x.id !== c.id);
+  jobs.get(c.id)?.ac.abort();
+  await S.del('chats', c.id).catch(fail);
+  go('home'); toast('Chat deleted');
+}
 const savePrompt = (p) => { p.updated = Date.now(); return S.put('prompts', p.id, p); };
 const saveNote = (n) => S.put('notes', n.id, n);
 const part = (c) => c.parts[c.parts.length - 1];
@@ -66,7 +78,7 @@ const LINES = ['Answer in English.', '日本語で答えてください。', 'Ke
 // ------------------------------------------------------------------ screen
 let paint = () => {};
 function go(name, extra = {}) { V.stopSpeaking(); view = { name, ...extra }; closeSheet(); draw(); }
-function draw() { mic?.cancel(); mic = null; paint = () => {}; const v = VIEWS[view.name](); $('app').replaceChildren(v); view.ready?.(); }
+function draw() { mic?.cancel(); mic = null; paint = () => {}; const v = VIEWS[view.name](); v.prepend(h('p.ver', {}, 'Tsuzuki ' + VERSION)); $('app').replaceChildren(v); view.ready?.(); }
 let sheetEl = null;
 function closeSheet() { sheetEl?.remove(); sheetEl = null; }
 function sheet(title, body, extra) {
@@ -138,9 +150,10 @@ VIEWS.home = () => {
       h('h2.big', {}, 'Chats'),
       voiceNote && h('div.err', {}, voiceNote, h('button.quiet', { onclick: () => { voiceNote = ''; draw(); } }, 'OK')),
       crashNote && h('div.err', {}, crashNote, h('button.quiet', { onclick: () => { crashNote = ''; models('phone'); draw(); } }, 'See smaller models')),
-      list.length ? group(...list.map((c) => row({
+      list.length ? group(...list.map((c) => h('div.withbin', {}, row({
         dot: c.kind, title: c.title || 'New chat', onclick: () => go('chat', { id: c.id }),
-        sub: `${c.kind === 'phone' ? 'On this phone' : 'OpenRouter'} · ${c.model?.name || 'no model yet'}${c.parts.length > 1 ? ` · ${c.parts.length} parts` : ''}` })))
+        sub: `${c.kind === 'phone' ? 'On this phone' : 'OpenRouter'} · ${c.model?.name || 'no model yet'}${c.parts.length > 1 ? ` · ${c.parts.length} parts` : ''}` }),
+        h('button.tap.bin', { ariaLabel: `Delete ${c.title || 'New chat'}`, html: I.bin, onclick: () => deleteChat(c) }))))
         : h('p.sub', {}, 'Each chat runs either on this phone or through OpenRouter. You choose when you start it. Long chats sum themselves up and carry on.')),
     h('div.composer', {}, h('button.primary', { onclick: () => startChat() }, 'New chat')));
 };
@@ -276,7 +289,7 @@ async function undoNote({ note, before }) {
 }
 /** Takes notes when enough was said. Trouble here never disturbs the chat. */
 async function remember(c, least, signal) {
-  if (c.noMemory || !set.memory || newSince(c) < least) return;
+  if (c.noMemory || !set.memory || !alive(c) || newSince(c) < least) return;
   try {
     const changes = await takeNotes(c, { signal });
     for (const x of changes) await saveNote(x.note);
@@ -371,9 +384,7 @@ function chatMenu(c, done) {
     V.canListen && row({ title: 'Voice typing language', sub: c.voiceLang ? '' : `Follows the chat. Now: ${heardLang(c) === 'ja-JP' ? '日本語' : 'English'}`,
       right: h('select', { ariaLabel: 'Voice typing language', onchange: (e) => { c.voiceLang = e.target.value; saveChat(c); } },
         ...[['', 'Auto'], ['en-US', 'English'], ['ja-JP', '日本語']].map(([v, t]) => h('option', { value: v, selected: (c.voiceLang || '') === v }, t))) }),
-    row({ title: 'Delete this chat', danger: true, onclick: () => {
-      if (!confirm('Delete this chat for good?')) return;
-      jobs.get(c.id)?.ac.abort(); chats = chats.filter((x) => x !== c); S.del('chats', c.id); go('home'); } }))));
+    row({ title: 'Delete this chat', danger: true, onclick: () => deleteChat(c) }))));
 }
 
 function seePrompt(c) {
@@ -601,7 +612,7 @@ VIEWS.settings = () => {
       lab('Your chats'), group(
         row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
         row({ title: 'Bring back a backup', onclick: restore })),
-      h('p.sub', {}, 'Tsuzuki 0.4. Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3).')));
+      h('p.sub', {}, 'Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3).')));
 };
 
 function voiceSettings(flip) {
