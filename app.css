@@ -13,7 +13,7 @@ button:disabled{opacity:.4}
 .bar h1{flex:1;font-size:17px;font-weight:600;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tap{min-width:44px;min-height:44px;padding:0 10px;font-weight:500;color:var(--phone);display:inline-flex;align-items:center;justify-content:center;border-radius:12px}
 .tap.strong{font-weight:700}
-.tap svg,.send svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tap svg,.send svg,.mic svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .scroll{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 16px calc(20px + env(safe-area-inset-bottom))}
 .big{font-size:30px;font-weight:700;letter-spacing:-.02em;margin:4px 0 14px}
 .sub{color:var(--soft);font-size:15px}
@@ -63,6 +63,11 @@ button:disabled{opacity:.4}
 .composer textarea{flex:1;resize:none;max-height:38vh;min-height:46px;border:1px solid var(--line);border-radius:23px;padding:10px 16px;background:var(--card);line-height:1.45;outline-offset:0}
 .send{width:46px;height:46px;border-radius:50%;flex:none;display:grid;place-items:center;background:var(--phone);color:var(--bg)}
 .send.c{background:var(--cloud)}
+.mic{width:46px;height:46px;border-radius:50%;flex:none;display:grid;place-items:center;background:var(--card);border:1px solid var(--line);color:var(--ink)}
+.mic.on{background:var(--bad);border-color:transparent;color:#fff;animation:p 1.2s infinite}
+@media(prefers-reduced-motion:reduce){.mic.on{animation:none}}
+.bar .tap[aria-pressed=false]{color:var(--soft)}
+.vnote{margin:-10px 14px 20px}
 .meter{height:3px;margin:8px 12px 0;border-radius:2px;background:var(--line);overflow:hidden}
 .meter i{display:block;height:100%;width:100%;transform-origin:left;background:var(--soft)}
 .edit-name{flex:1;min-width:0;border:0;background:none;text-align:center;font-weight:600;min-height:44px;border-radius:10px}
@@ -93,3 +98,4 @@ select{min-height:44px;border-radius:10px;border:1px solid var(--line);backgroun
 .noted b{color:var(--ink)}.noted span{display:block}.noted .tap{min-height:36px;padding:0;margin-top:2px}
 .sent{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;margin-top:4px}
 .where>span:first-child{display:flex}
+.row select{max-width:58%;text-overflow:ellipsis}

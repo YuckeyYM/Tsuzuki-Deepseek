@@ -4,6 +4,7 @@ import { render, stripFrontMatter } from './text.js';
 import { PHONE_MODELS, TOO_BIG, phone, cloud, engineFor, fastBuild } from './engines.js';
 import * as M from './memory.js';
 import { reply, carryOn, measure, takeNotes, newSince, notes } from './session.js';
+import * as V from './voice.js';
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -27,6 +28,9 @@ const I = {
   back: svg('<path d="M15 5l-7 7 7 7"/>'), gear: svg('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
   send: svg('<path d="M12 19V5M6 11l6-6 6 6"/>'), stop: svg('<rect x="7" y="7" width="10" height="10" rx="1.5"/>'),
   more: svg('<path d="M5 12h.01M12 12h.01M19 12h.01"/>'), note: svg('<path d="M6 3h9l4 4v14H6zM9 12h7M9 16h5"/>'),
+  mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>'),
+  loud: svg('<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path d="M15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10"/>'),
+  hush: svg('<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z"/><path d="M16 10l4 4M20 10l-4 4"/>'),
 };
 const icon = (k) => h('span', { html: I[k], ariaHidden: 'true' });
 const mb = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB');
@@ -35,7 +39,8 @@ function toast(t) { $('toast').textContent = t; $('toast').classList.add('on'); 
 const fail = (e) => { if (e?.name !== 'AbortError') toast(e?.message || String(e)); };
 
 // ------------------------------------------------------------------- state
-const DEFAULTS = { key: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true };
+const DEFAULTS = { key: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true,
+  speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false };
 let set = { ...DEFAULTS }, chats = [], prompts = [], view = { name: 'home' };
 const jobs = new Map();       // chat id -> { status, text, ac }
 let queue = Promise.resolve(); // one model call at a time, over all chats
@@ -59,8 +64,8 @@ const LINES = ['Answer in English.', '日本語で答えてください。', 'Ke
 
 // ------------------------------------------------------------------ screen
 let paint = () => {};
-function go(name, extra = {}) { view = { name, ...extra }; closeSheet(); draw(); }
-function draw() { paint = () => {}; const v = VIEWS[view.name](); $('app').replaceChildren(v); view.ready?.(); }
+function go(name, extra = {}) { V.stopSpeaking(); view = { name, ...extra }; closeSheet(); draw(); }
+function draw() { mic?.cancel(); mic = null; paint = () => {}; const v = VIEWS[view.name](); $('app').replaceChildren(v); view.ready?.(); }
 let sheetEl = null;
 function closeSheet() { sheetEl?.remove(); sheetEl = null; }
 function sheet(title, body, extra) {
@@ -84,6 +89,30 @@ function fitScreen() {
 }
 window.visualViewport?.addEventListener('resize', fitScreen);
 window.visualViewport?.addEventListener('scroll', fitScreen);
+
+// ------------------------------------------------------------------- voice
+let mic = null; // the voice typing that is listening now
+const readOut = (c, m) => {
+  V.unlock();
+  V.speak(m.content, { id: m.id, rate: set.rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa, localOnly: c.kind === 'phone' }).catch(fail);
+};
+/** The language voice typing listens for: the chat's own choice, or the language of the chat so far. */
+function heardLang(c) {
+  if (c.voiceLang) return c.voiceLang;
+  const said = [...messages(c)].reverse().find((m) => m.role === 'assistant')?.content || c.system;
+  if (said) return C.languageOf(said) === 'ja' ? 'ja-JP' : 'en-US';
+  return (navigator.language || '').startsWith('ja') ? 'ja-JP' : 'en-US';
+}
+function voiceFirst(then) {
+  sheet('Voice typing', h('div.stack', {},
+    h('p', {}, 'Tap the microphone and speak. Your words appear in the message box, and nothing is sent until you tap Send. It stops after a short pause, or when you tap the microphone again.'),
+    h('p.sub', {}, "To turn your voice into text, the browser may send the sound to its maker (Apple, in Safari). That is true in phone chats too. If you'd rather it didn't, use the microphone on the keyboard instead."),
+    h('button.primary', { onclick: () => { set.voiceOk = true; saveSet(); closeSheet(); then(); } }, 'Use voice typing'),
+    h('button.quiet', { onclick: closeSheet }, 'Not now')));
+}
+V.onSpeaking(() => { if (view.name === 'chat') paint(view.id, true); });
+V.onVoices(() => { if (view.name === 'settings' && !sheetEl) draw(); });
+addEventListener('visibilitychange', () => { if (document.hidden) { mic?.cancel(); V.stopSpeaking(); } });
 
 const VIEWS = {};
 
@@ -121,7 +150,7 @@ VIEWS.chat = () => {
   const meter = h('i');
   const where = h('div'), top = h('h1');
   const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, innerHeight * 0.38) + 'px'; };
-  box.addEventListener('input', () => { grow(); c.unsent = box.value; buttons(); });
+  box.addEventListener('input', () => { mic?.cancel(); grow(); c.unsent = box.value; buttons(); });
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(); });
   const buttons = () => {
     const busy = jobs.has(c.id);
@@ -129,11 +158,35 @@ VIEWS.chat = () => {
     send.ariaLabel = busy ? 'Stop' : 'Send';
     send.disabled = !busy && !box.value.trim();
   };
+  const micB = h('button.mic', { onclick: () => (mic ? mic.stop() : startMic()) });
+  const micLook = () => {
+    const on = !!mic;
+    micB.classList.toggle('on', on); micB.innerHTML = I.mic;
+    micB.ariaLabel = on ? 'Stop voice typing' : 'Voice typing'; micB.ariaPressed = String(on);
+    box.placeholder = on ? 'Listening…' : 'Message';
+  };
+  const startMic = () => {
+    if (!V.canListen) return toast("Voice typing doesn't work in this browser. Tap the message box and use the microphone on the keyboard.");
+    if (!set.voiceOk) return voiceFirst(startMic);
+    const before = box.value;
+    let me = null, ended = false;
+    me = V.listen({ lang: heardLang(c),
+      onText: (t) => { box.value = c.unsent = V.addTo(before, t); grow(); buttons(); },
+      onEnd: (problem) => { ended = true; if (mic === me) mic = null; micLook(); if (problem) toast(problem); } });
+    mic = ended ? null : me; micLook();
+  };
+  const spk = h('button.tap', { onclick: () => {
+    set.speak = !set.speak; saveSet();
+    if (set.speak) { V.unlock(); toast('New answers will be read aloud.'); } else { V.stopSpeaking(); toast('Answers will not be read aloud.'); }
+    spkLook(); } });
+  const spkLook = () => { spk.innerHTML = set.speak ? I.loud : I.hush; spk.ariaLabel = 'Read answers aloud'; spk.ariaPressed = String(set.speak); };
+  spkLook();
   const submit = () => {
+    mic?.cancel();
     const t = box.value.trim(); if (!t || jobs.has(c.id)) return;
     if (!c.model) { models(c.kind, c); return; }
     if (c.kind === 'cloud' && !set.key) { go('settings'); toast('Add your OpenRouter key first.'); return; }
-    box.value = c.unsent = ''; grow();
+    V.stopSpeaking(); box.value = c.unsent = ''; grow();
     part(c).messages.push({ id: C.newId(), role: 'user', content: t, at: Date.now() });
     if (!c.title) c.title = t.replace(/\s+/g, ' ').slice(0, 48);
     set.last = { kind: c.kind, model: c.model, promptId: c.promptId }; saveSet();
@@ -147,6 +200,8 @@ VIEWS.chat = () => {
       m.role === 'user' ? h('div.bub', {}, m.content) : h('div.bub', { html: render(m.content) }),
       m.looped && h('p.sub', {}, 'I stopped the model here, because it was repeating itself.'),
       h('div.acts', {},
+        V.canSpeak && m.role === 'assistant' && (V.speakingId() === m.id
+          ? act('Stop', () => V.stopSpeaking(), true) : act('Listen', () => readOut(c, m))),
         act('Copy', () => navigator.clipboard.writeText(m.content).then(() => toast('Copied'), () => toast("Safari didn't allow copying."))),
         act(m.pinned ? 'Pinned' : 'Pin', () => { m.pinned = !m.pinned; saveChat(c); full(); toast(m.pinned ? 'The model keeps this word for word.' : 'Unpinned'); }, m.pinned),
         idle && inPart && m.role === 'user' && act('Edit', () => {
@@ -195,10 +250,10 @@ VIEWS.chat = () => {
   };
   let raf = 0;
   paint = (id, whole) => { if (id !== c.id) return; if (whole) full(); else if (!raf) raf = requestAnimationFrame(() => { raf = 0; tick(); }); };
-  view.ready = () => { full(true); grow(); };
+  view.ready = () => { full(true); grow(); micLook(); };
   return h('div.view', {},
-    h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => leave(c) }), top, h('button.tap', { ariaLabel: 'Chat menu', html: I.more, onclick: () => chatMenu(c, full) })),
-    where, h('div.meter', { title: "How full the model's memory is" }, meter), log, h('div.composer', {}, box, send));
+    h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => leave(c) }), top, V.canSpeak && spk, h('button.tap', { ariaLabel: 'Chat menu', html: I.more, onclick: () => chatMenu(c, full) })),
+    where, h('div.meter', { title: "How full the model's memory is" }, meter), log, h('div.composer', {}, micB, box, send));
 };
 const noteText = (n) => (n.topic ? n.topic + ': ' : '') + n.text;
 async function undoNote({ note, before }) {
@@ -232,6 +287,7 @@ function answer(c) {
   if (jobs.has(c.id)) return;
   const job = { status: 'Starting…', text: '', ac: new AbortController() };
   jobs.set(c.id, job);
+  if (set.speak) V.unlock(); // still inside the tap that asked for the answer
   const st = (t) => { job.status = t; paint(c.id); };
   queue = queue.then(async () => {
     let lock;
@@ -240,13 +296,14 @@ function answer(c) {
       lock = await navigator.wakeLock?.request('screen').catch(() => null);
       const cold = c.kind === 'phone' && !phone.isReady(c, opts(c));
       if (cold) localStorage.setItem(GUARD, c.model.name); // still there at the next start = Safari closed the app
-      await reply(c, opts(c), {
+      const said = await reply(c, opts(c), {
         status: (t) => { if (!t) { localStorage.removeItem(GUARD); t = 'Reading…'; } st(t); },
         thinking: () => { if (!job.text) st('Thinking…'); },
         text: (t) => { job.text = t.replace(/<think>[\s\S]*?(<\/think>|$)/gi, ''); job.status = ''; paint(c.id); },
         carried: () => { saveChat(c); paint(c.id, true); },
       }, job.ac.signal);
       await saveChat(c);
+      if (set.speak && view.name === 'chat' && view.id === c.id && !document.hidden) readOut(c, said);
       c.noted = null;
       if (c.kind === 'phone' && newSince(c) >= 4 && !c.noMemory && set.memory) { job.text = ''; paint(c.id, true); st('Taking notes…'); }
       await remember(c, 4, job.ac.signal);
@@ -297,6 +354,9 @@ function chatMenu(c, done) {
     row({ title: 'Take notes from this chat', sub: c.kind === 'phone' ? 'They stay on this phone' : 'OpenRouter chats can read them',
       right: h('input.sw', { type: 'checkbox', role: 'switch', checked: !c.noMemory, ariaLabel: 'Take notes from this chat', onchange: (e) => { c.noMemory = !e.target.checked; for (const p of c.parts) p.noteIds = null; saveChat(c); } }) }),
     row({ title: 'Choose another system prompt', onclick: () => pickPrompt(c) }),
+    V.canListen && row({ title: 'Voice typing language', sub: c.voiceLang ? '' : `Follows the chat. Now: ${heardLang(c) === 'ja-JP' ? '日本語' : 'English'}`,
+      right: h('select', { ariaLabel: 'Voice typing language', onchange: (e) => { c.voiceLang = e.target.value; saveChat(c); } },
+        ...[['', 'Auto'], ['en-US', 'English'], ['ja-JP', '日本語']].map(([v, t]) => h('option', { value: v, selected: (c.voiceLang || '') === v }, t))) }),
     row({ title: 'Delete this chat', danger: true, onclick: () => {
       if (!confirm('Delete this chat for good?')) return;
       jobs.get(c.id)?.ac.abort(); chats = chats.filter((x) => x !== c); S.del('chats', c.id); go('home'); } }))));
@@ -523,11 +583,35 @@ VIEWS.settings = () => {
         row({ title: 'Models', sub: 'Download or delete', onclick: () => models('phone') }),
         row({ title: 'Memory for each chat', sub: 'More memory means fewer summaries. If the app closes by itself, make it smaller.', right: pick('phoneCtx', [2048, 4096, 8192], (v) => Math.round(v / 1000) + 'k tokens') }),
         row({ title: 'Use the graphics chip', sub: 'Faster. Turn it off if answers come out garbled.', right: flip('gpu') })),
+      V.canSpeak || V.canListen ? voiceSettings(flip) : null,
       lab('Your chats'), group(
         row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
         row({ title: 'Bring back a backup', onclick: restore })),
-      h('p.sub', {}, 'Tsuzuki 0.1. Phone models run on wllama and llama.cpp (MIT license).')));
+      h('p.sub', {}, 'Tsuzuki 0.2. Phone models run on wllama and llama.cpp (MIT license).')));
 };
+
+function voiceSettings(flip) {
+  const choose = (k, lang) => {
+    const list = V.voices(lang);
+    return h('select', { ariaLabel: lang === 'ja' ? 'Japanese voice' : 'English voice', onchange: (e) => { set[k] = e.target.value; saveSet(); } },
+      h('option', { value: '' }, 'Best on this phone'),
+      ...list.map((v) => h('option', { value: v.voiceURI, selected: v.voiceURI === set[k] }, `${v.name}${v.localService ? '' : ' · online'}`)));
+  };
+  const online = V.voices('en').concat(V.voices('ja')).some((v) => !v.localService);
+  const speed = h('select', { ariaLabel: 'Speed', onchange: (e) => { set.rate = +e.target.value; saveSet(); } },
+    ...[[0.7, 'Slow'], [0.85, 'A little slow'], [1, 'Normal'], [1.15, 'A little fast'], [1.3, 'Fast']].map(([v, t]) => h('option', { value: v, selected: v === set.rate }, t)));
+  const tryIt = () => { V.unlock(); V.speak('Hello! This is how answers will sound. こんにちは。日本語はこの声で読みます。', { rate: set.rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa }).catch(fail); };
+  return h('div', {}, lab('Voice'), group(
+    V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, as soon as it is finished. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock() : V.stopSpeaking())) }),
+    V.canSpeak && row({ title: 'Speed', right: speed }),
+    V.canSpeak && row({ title: 'English voice', right: choose('voiceEn', 'en') }),
+    V.canSpeak && row({ title: 'Japanese voice', right: choose('voiceJa', 'ja') }),
+    V.canSpeak && row({ title: 'Try the voices', onclick: tryIt }),
+    V.canListen && row({ title: 'Voice typing', sub: 'The microphone next to the message box. The browser may send the sound to its maker (Apple, in Safari) to turn it into text.', right: flip('voiceOk') })),
+  V.canSpeak && h('p.sub.vnote', {}, 'Reading aloud uses the voices on this phone, so the text stays here.'
+    + (online ? ' Voices marked online send the text to the browser maker. Phone chats never use them.' : '')
+    + ' Better voices (Enhanced or Premium) can be downloaded in the iPhone Settings, under Accessibility.'));
+}
 
 // ------------------------------------------------------------------- start
 async function loadAll() {
@@ -554,5 +638,5 @@ async function start() {
   if (stuck) { localStorage.removeItem(GUARD); crashNote = `The app closed while ${stuck} was loading. That usually means the model is too big for Safari.`; }
   await loadAll(); draw();
 }
-addEventListener('pagehide', () => { const c = view.name === 'chat' && chats.find((x) => x.id === view.id); if (c && messages(c).length) saveChat(c); });
+addEventListener('pagehide', () => { mic?.cancel(); V.stopSpeaking(); const c = view.name === 'chat' && chats.find((x) => x.id === view.id); if (c && messages(c).length) saveChat(c); });
 start().catch((e) => { $('app').textContent = 'Tsuzuki could not start: ' + (e.message || e); });

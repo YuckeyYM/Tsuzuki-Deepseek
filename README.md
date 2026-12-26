@@ -6,6 +6,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - **System prompts** have a full-screen editor. Dictate, paste, or bring in notes from the Files app, and pick a saved prompt for a chat.
 - **Long chats carry on.** Before the model's memory is full, the chat's own model sums up the older part, and the chat goes on with the summary and the latest messages. Nothing is deleted, and you can fix a summary by hand.
 - **Memory** keeps notes about you and about what is going on, and new chats start with them.
+- **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice.
 
 ## Privacy
 
@@ -13,6 +14,8 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - Chats, notes and the key live only in the browser storage of your phone. None of them are in this repository.
 - The page can only talk to its own address, openrouter.ai and Hugging Face (for model downloads). The browser blocks the rest.
 - OpenRouter chats ask for zero data retention unless you turn that off.
+- Reading aloud uses the voices on the phone, so the text stays there. Phone chats never use a browser's online voices.
+- Voice typing uses the browser's speech recognition, which may send the sound to Apple (in Safari), also in phone chats. The app asks before the first use. The keyboard's microphone is the other way to dictate.
 
 ## Good to know
 
@@ -22,7 +25,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 
 ## For developers
 
-Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/app.js` is the screen. After a change, raise the number in the first line of `sw.js`, or phones keep the old version.
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/app.js` is the screen. After a change, raise the number in the first line of `sw.js`, or phones keep the old version.
 
     node --test tests/*.test.mjs
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright
