@@ -56,6 +56,19 @@ export function chunks(md, max = 450) {
   return out;
 }
 
+/** Kokoro cuts off very long sentences, so those are split at a comma or a space. */
+export function shorten(pieces, max = 250) {
+  return pieces.flatMap((p) => {
+    const out = []; let t = p.text;
+    while (p.lang === 'en' && t.length > max) {
+      const head = t.slice(0, max), comma = Math.max(...[', ', '; ', ': '].map((x) => head.lastIndexOf(x)));
+      const cut = comma > max / 3 ? comma + 1 : head.lastIndexOf(' ') > 0 ? head.lastIndexOf(' ') : max;
+      out.push({ ...p, text: t.slice(0, cut).trim() }); t = t.slice(cut).trim();
+    }
+    return t ? [...out, { ...p, text: t }] : out;
+  });
+}
+
 /** Joins what the recognizer heard. Safari sometimes repeats everything so far as a new piece. */
 export function joinHeard(pieces) {
   let out = '';
@@ -130,21 +143,44 @@ export function stopSpeaking() {
   if (now) { now = null; session('auto'); tell(); }
 }
 
-/** Reads text aloud, one sentence at a time (Safari sometimes stops after the first one of a long text). */
-export async function speak(text, { id = null, rate = 1, voiceEn = '', voiceJa = '', localOnly = false } = {}) {
+/**
+ * Reads text aloud, one sentence at a time (Safari sometimes stops after the first one of a long text).
+ * natural(text) may make the sound of an English sentence ({ samples, rate }). If it fails, the phone's voice goes on from there.
+ */
+export async function speak(text, { id = null, rate = 1, voiceEn = '', voiceJa = '', localOnly = false, natural = null, onTrouble } = {}) {
   if (!canSpeak) throw new Error('This browser cannot read aloud.');
   stopSpeaking();
   const mine = ++run;
-  const pieces = speakable(text);
+  if (!canPlay) natural = null;
+  const pieces = natural ? shorten(speakable(text)) : speakable(text);
   if (!pieces.length) return;
   now = { id }; tell();
   session('playback');
   await new Promise((r) => setTimeout(r, 80)); // speaking right after cancel() is sometimes dropped
   // Safari fills in its list of voices a moment after the page opens.
   if (!synth.getVoices().length) await new Promise((r) => { const t = setTimeout(r, 1500); synth.addEventListener?.('voiceschanged', () => { clearTimeout(t); r(); }, { once: true }); });
+  const jobs = new Map();
+  const make = (i) => {
+    if (i < 0 || jobs.has(i)) return;
+    const k = ['kokoro', voiceEn, rate, pieces[i].text].join('|');
+    const job = cache.has(k) ? Promise.resolve(cache.get(k)) : natural(pieces[i].text).then(({ samples, rate: hz }) => {
+      const b = audio().createBuffer(1, samples.length, hz); b.copyToChannel(samples, 0); keep(k, b); return b;
+    });
+    job.catch(() => {}); jobs.set(i, job);
+  };
   try {
-    for (const p of pieces) {
+    for (const [i, p] of pieces.entries()) {
       if (mine !== run) return;
+      if (natural) make(pieces.findIndex((x, j) => j >= i && x.lang === 'en')); // the next English one, also while Japanese is read
+      if (natural && p.lang === 'en') {
+        try {
+          const buf = await jobs.get(i); jobs.delete(i);
+          if (mine !== run) return;
+          make(pieces.findIndex((x, j) => j > i && x.lang === 'en'));
+          await play(buf, () => mine !== run);
+          continue;
+        } catch (e) { if (mine !== run) return; natural = null; onTrouble?.(e); }
+      }
       await sayOne(p, { rate, uri: p.lang === 'ja' ? voiceJa : voiceEn, localOnly }, () => mine !== run);
     }
   } finally {
@@ -198,7 +234,8 @@ export async function cloudVoices() {
   return list;
 }
 
-const cache = new Map(); // what was already bought stays here for a while, so Listen again costs nothing
+const cache = new Map(); // what was already made or bought stays here for a while, so Listen again costs nothing
+const keep = (k, buf) => { cache.set(k, buf); if (cache.size > 40) cache.delete(cache.keys().next().value); };
 function trouble(status, j, zdr) {
   const m = String(j?.error?.message || '').slice(0, 160);
   if (status === 401) return new Error("OpenRouter doesn't accept your key.");
@@ -224,13 +261,13 @@ async function fetchAudio(p, o, signal) {
   } catch (e) { if (e.name === 'AbortError') throw e; throw new Error("I couldn't reach OpenRouter."); }
   if (!r.ok) throw trouble(r.status, await r.json().catch(() => null), o.zdr);
   const buf = await audio().decodeAudioData(await r.arrayBuffer());
-  cache.set(k, buf);
-  if (cache.size > 40) cache.delete(cache.keys().next().value);
+  keep(k, buf);
   return buf;
 }
 function play(buf, gone) {
   return new Promise((ok) => {
     const c = audio(), s = c.createBufferSource();
+    if (c.state !== 'running') c.resume?.()?.catch(() => {}); // the phone's voice may have paused it
     s.buffer = buf; s.connect(c.destination);
     let done = false;
     const end = () => { if (done) return; done = true; clearInterval(watch); if (source === s) source = null; ok(); };

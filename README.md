@@ -6,7 +6,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - **System prompts** have a full-screen editor. Dictate, paste, or bring in notes from the Files app, and pick a saved prompt for a chat.
 - **Long chats carry on.** Before the model's memory is full, the chat's own model sums up the older part, and the chat goes on with the summary and the latest messages. Nothing is deleted, and you can fix a summary by hand.
 - **Memory** keeps notes about you and about what is going on, and new chats start with them.
-- **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice. OpenRouter chats can use OpenRouter's much more natural voices (Gemini, ElevenLabs, Kokoro and others).
+- **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice. OpenRouter chats can use OpenRouter's much more natural voices (Gemini, ElevenLabs, Kokoro and others). Kokoro's English voices can also be downloaded (about 110 MB) and then run on the phone, with no internet.
 
 ## Privacy
 
@@ -16,6 +16,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - OpenRouter chats ask for zero data retention unless you turn that off.
 - Reading aloud uses the voices on the phone, so the text stays there. Phone chats never use a browser's online voices.
 - With an OpenRouter voice, the answer's text goes to OpenRouter and the voice company, and each reading is paid from your OpenRouter credit. Only OpenRouter chats can use them; phone chats always use the phone's voices.
+- The downloaded Kokoro voice runs on the phone, in a worker that can only reach the app's own address. The text stays there.
 - Voice typing uses the browser's speech recognition, which may send the sound to Apple (in Safari), also in phone chats. The app asks before the first use. The keyboard's microphone is the other way to dictate.
 
 ## Good to know
@@ -32,3 +33,5 @@ Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright
 
 Phone models run on [wllama](https://github.com/ngxson/wllama) 4.1.0 and 2.3.7, which contain [llama.cpp](https://github.com/ggml-org/llama.cpp). Both are under the MIT license; the texts are in `vendor/`. No code from PocketPal is used.
+
+The downloaded voice is [Kokoro 82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (Apache 2.0). `js/kokoro.js` downloads it and `js/kokoro-worker.js` runs it with kokoro-js (Apache 2.0) and ONNX Runtime (MIT). kokoro-js contains [eSpeak NG](https://github.com/espeak-ng/espeak-ng), which is under the GPL 3. The texts and sources are in `vendor/kokoro-1.2.1/`.

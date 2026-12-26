@@ -44,7 +44,7 @@ globalThis.fetch = async (url, o = {}) => {
 globalThis.AudioContext = class {
   state = 'running'; destination = {};
   resume() { return Promise.resolve(); }
-  createBuffer() { return { duration: 0 }; }
+  createBuffer(_, n) { return { duration: 0, copyToChannel(x) { if (n > 1) this.text = x.text; } }; }
   createBufferSource() {
     return { connect() {}, stop() { this.stopped = true; },
       start() { if (this.buffer.text) played.push(this.buffer.text); setTimeout(() => !this.stopped && this.onended?.(), this.buffer.text?.includes('long') ? 400 : 10); } };
@@ -161,4 +161,28 @@ test('Stop ends the reading and the download', async () => {
   assert.equal(V.speakingId(), null);
   assert.ok(calls.every((c) => c.signal.aborted));
   assert.equal(played.length, 1);
+});
+
+const sound = (t) => { const samples = new Float32Array(10); samples.text = 'K:' + t; return { samples, rate: 24000 }; };
+test('a downloaded voice reads the English, the phone voice the Japanese', async () => {
+  said.length = 0; played.length = 0; const made = [];
+  await V.speak('Good morning, my friend. 「went」が正しいです。 See you again tomorrow.', { id: 'k1', voiceEn: 'kokoro:af_heart', natural: async (t) => { made.push(t); return sound(t); } });
+  assert.deepEqual(made, ['Good morning, my friend.', 'See you again tomorrow.']);
+  assert.deepEqual(played, ['K:Good morning, my friend.', 'K:See you again tomorrow.']);
+  assert.deepEqual(said.map((u) => u.text), ['「went」が正しいです。']);
+  assert.equal(V.speakingId(), null);
+});
+test('if the downloaded voice fails, the phone voice goes on from there', async () => {
+  said.length = 0; played.length = 0; const why = [];
+  await V.speak('The first one works well. The second one does not work. The third one is fine.', { voiceEn: 'kokoro:x', onTrouble: (e) => why.push(e.message),
+    natural: async (t) => { if (t.includes('second')) throw new Error('no memory'); return sound(t); } });
+  assert.deepEqual(played, ['K:The first one works well.']);
+  assert.deepEqual(said.map((u) => [u.text, u.voice.name]), [['The second one does not work.', 'Samantha'], ['The third one is fine.', 'Samantha']]);
+  assert.deepEqual(why, ['no memory']);
+});
+test('stopping while the downloaded voice is still working says nothing more', async () => {
+  said.length = 0; played.length = 0;
+  const p = V.speak('This one takes a while to make.', { id: 'k3', natural: async (t) => { await wait(200); return sound(t); } });
+  await wait(120); assert.equal(V.speakingId(), 'k3'); V.stopSpeaking(); await p;
+  assert.deepEqual([played, said], [[], []]);
 });

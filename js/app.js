@@ -5,6 +5,7 @@ import { PHONE_MODELS, TOO_BIG, phone, cloud, engineFor, fastBuild } from './eng
 import * as M from './memory.js';
 import { reply, carryOn, measure, takeNotes, newSince, notes } from './session.js';
 import * as V from './voice.js';
+import * as K from './kokoro.js';
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -92,9 +93,17 @@ window.visualViewport?.addEventListener('scroll', fitScreen);
 
 // ------------------------------------------------------------------- voice
 let mic = null; // the voice typing that is listening now
+const KOKORO = 'kokoro:'; // set.voiceEn is 'kokoro:af_heart' for a downloaded voice, else the name of a phone voice
+const phoneRead = (text, more) => {
+  const v = set.voiceEn.startsWith(KOKORO) && set.voiceEn.slice(KOKORO.length), rate = set.rate;
+  return V.speak(text, { rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa, natural: v ? (t) => K.say(t, v, rate) : null,
+    onTrouble: (e) => toast(e.message + ' The phone voice reads it instead.'), ...more }).catch(fail);
+};
+let kokoroJob = null; // { loaded, total, ac } while it downloads
+let voiceLook = null; // draws the voice settings again, for when a download ends
 const readOut = (c, m) => {
   V.unlock();
-  const phoneVoices = () => V.speak(m.content, { id: m.id, rate: set.rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa, localOnly: c.kind === 'phone' }).catch(fail);
+  const phoneVoices = () => phoneRead(m.content, { id: m.id, localOnly: c.kind === 'phone' });
   // A phone chat never sends its text out, not even to be read aloud.
   if (c.kind !== 'cloud' || !set.tts || !set.key || !V.canPlay) return phoneVoices();
   V.speakCloud(m.content, { id: m.id, key: set.key, model: set.tts, voiceEn: set.ttsEn, voiceJa: set.ttsJa, rate: set.rate, zdr: set.zdr })
@@ -127,6 +136,7 @@ VIEWS.home = () => {
     h('div.bar', {}, h('button.tap', { onclick: () => go('prompts') }, 'Prompts'), h('button.tap', { onclick: () => go('memory') }, 'Memory'), h('h1', {}, ''), h('button.tap', { ariaLabel: 'Settings', html: I.gear, onclick: () => go('settings') })),
     h('div.scroll', {},
       h('h2.big', {}, 'Chats'),
+      voiceNote && h('div.err', {}, voiceNote, h('button.quiet', { onclick: () => { voiceNote = ''; draw(); } }, 'OK')),
       crashNote && h('div.err', {}, crashNote, h('button.quiet', { onclick: () => { crashNote = ''; models('phone'); draw(); } }, 'See smaller models')),
       list.length ? group(...list.map((c) => row({
         dot: c.kind, title: c.title || 'New chat', onclick: () => go('chat', { id: c.id }),
@@ -286,7 +296,7 @@ function leave(c) {
 }
 
 const GUARD = 'tsuzuki-loading';
-let crashNote = '';
+let crashNote = '', voiceNote = '';
 function answer(c) {
   if (jobs.has(c.id)) return;
   const job = { status: 'Starting…', text: '', ac: new AbortController() };
@@ -591,30 +601,68 @@ VIEWS.settings = () => {
       lab('Your chats'), group(
         row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
         row({ title: 'Bring back a backup', onclick: restore })),
-      h('p.sub', {}, 'Tsuzuki 0.3. Phone models run on wllama and llama.cpp (MIT license).')));
+      h('p.sub', {}, 'Tsuzuki 0.4. Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3).')));
 };
 
 function voiceSettings(flip) {
-  const choose = (k, lang) => {
-    const list = V.voices(lang);
-    return h('select', { ariaLabel: lang === 'ja' ? 'Japanese voice' : 'English voice', onchange: (e) => { set[k] = e.target.value; saveSet(); } },
-      h('option', { value: '' }, 'Best on this phone'),
-      ...list.map((v) => h('option', { value: v.voiceURI, selected: v.voiceURI === set[k] }, `${v.name}${v.localService ? '' : ' · online'}`)));
+  const box = h('div');
+  let have = false;
+  const fill = () => {
+    const choose = (k, lang) => {
+      const opt = (v, t) => h('option', { value: v, selected: v === set[k] }, t);
+      return h('select', { ariaLabel: lang === 'ja' ? 'Japanese voice' : 'English voice', onchange: (e) => { set[k] = e.target.value; saveSet(); } },
+        opt('', 'Best on this phone'),
+        lang === 'en' && have && h('optgroup', { label: 'Kokoro, downloaded' }, ...K.VOICES.map(([id, name, who]) => opt(KOKORO + id, `${name} · ${who}`))),
+        ...V.voices(lang).map((v) => opt(v.voiceURI, `${v.name}${v.localService ? '' : ' · online'}`)));
+    };
+    const online = V.voices('en').concat(V.voices('ja')).some((v) => !v.localService);
+    const speed = h('select', { ariaLabel: 'Speed', onchange: (e) => { set.rate = +e.target.value; saveSet(); } },
+      ...[[0.7, 'Slow'], [0.85, 'A little slow'], [1, 'Normal'], [1.15, 'A little fast'], [1.3, 'Fast']].map(([v, t]) => h('option', { value: v, selected: v === set.rate }, t)));
+    const tryIt = () => { V.unlock(); phoneRead('Hello! This is how answers will sound. こんにちは。日本語はこの声で読みます。'); };
+    box.replaceChildren(lab('Voice on this phone'), group(
+      V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, as soon as it is finished. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock() : V.stopSpeaking())) }),
+      V.canSpeak && row({ title: 'Speed', right: speed }),
+      V.canSpeak && row({ title: 'English voice', right: choose('voiceEn', 'en') }),
+      V.canSpeak && row({ title: 'Japanese voice', right: choose('voiceJa', 'ja') }),
+      V.canSpeak && row({ title: 'Try the voices', onclick: tryIt }),
+      V.canSpeak && V.canPlay && K.canRun && kokoroRow(have, look),
+      V.canListen && row({ title: 'Voice typing', sub: 'The microphone next to the message box. The browser may send the sound to its maker (Apple, in Safari) to turn it into text.', right: flip('voiceOk') })),
+    V.canSpeak && h('p.sub.vnote', {}, 'These voices are on this phone, so the text stays here. Safari only offers its basic voices, not the ones you download in the iPhone Settings.'
+      + (online ? ' Voices marked online send the text to the browser maker. Phone chats never use them.' : '')));
   };
-  const online = V.voices('en').concat(V.voices('ja')).some((v) => !v.localService);
-  const speed = h('select', { ariaLabel: 'Speed', onchange: (e) => { set.rate = +e.target.value; saveSet(); } },
-    ...[[0.7, 'Slow'], [0.85, 'A little slow'], [1, 'Normal'], [1.15, 'A little fast'], [1.3, 'Fast']].map(([v, t]) => h('option', { value: v, selected: v === set.rate }, t)));
-  const tryIt = () => { V.unlock(); V.speak('Hello! This is how answers will sound. こんにちは。日本語はこの声で読みます。', { rate: set.rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa }).catch(fail); };
-  return h('div', {}, lab('Voice on this phone'), group(
-    V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, as soon as it is finished. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock() : V.stopSpeaking())) }),
-    V.canSpeak && row({ title: 'Speed', right: speed }),
-    V.canSpeak && row({ title: 'English voice', right: choose('voiceEn', 'en') }),
-    V.canSpeak && row({ title: 'Japanese voice', right: choose('voiceJa', 'ja') }),
-    V.canSpeak && row({ title: 'Try the voices', onclick: tryIt }),
-    V.canListen && row({ title: 'Voice typing', sub: 'The microphone next to the message box. The browser may send the sound to its maker (Apple, in Safari) to turn it into text.', right: flip('voiceOk') })),
-  V.canSpeak && h('p.sub.vnote', {}, 'These voices are on this phone, so the text stays here. Safari only offers its basic voices, not the ones you download in the iPhone Settings.'
-    + (online ? ' Voices marked online send the text to the browser maker. Phone chats never use them.' : '')),
-  V.canPlay ? cloudVoiceSettings() : null);
+  const look = async () => { have = await K.has(); fill(); };
+  voiceLook = look;
+  fill(); look();
+  return h('div', {}, box, V.canPlay ? cloudVoiceSettings() : null);
+}
+
+/** Download, progress or delete for the Kokoro voice. */
+function kokoroRow(have, look) {
+  const about = 'Runs on this phone and works with no internet. Kokoro reads the English; Japanese stays with the phone voice.';
+  if (kokoroJob) return h('div.row-body.stack', {}, h('b', {}, 'Kokoro, a natural English voice'),
+    h('progress', { max: kokoroJob.total, value: kokoroJob.loaded, id: 'kokoro-bar' }), h('p.sub', {}, `${mb(kokoroJob.loaded)} of ${mb(kokoroJob.total)}. Keep the app open.`),
+    h('button.quiet', { onclick: () => kokoroJob?.ac.abort() }, 'Stop'));
+  if (have) return h('div.row-body.stack', {}, h('b', {}, 'Kokoro, a natural English voice'), h('p.sub', {}, `${about} The first sentence takes several seconds, and there can be pauses between sentences. If the app closes by itself while reading, use a phone voice.`),
+    h('button.quiet.danger', { onclick: async () => {
+      if (!confirm('Delete the Kokoro voice from this phone?')) return;
+      V.stopSpeaking(); await K.remove().catch(fail);
+      if (set.voiceEn.startsWith(KOKORO)) { set.voiceEn = ''; await saveSet(); }
+      look(); } }, 'Delete it'));
+  const get = async () => {
+    if (kokoroJob) return;
+    kokoroJob = { loaded: 0, total: K.SIZE, ac: new AbortController() }; look();
+    let lock;
+    try {
+      const { quota, usage } = await navigator.storage.estimate().catch(() => ({}));
+      if (quota && quota - usage < K.SIZE * 1.05) throw new Error(`There isn't enough free space for ${mb(K.SIZE)}.`);
+      S.askToKeep(); lock = await navigator.wakeLock?.request('screen').catch(() => null);
+      await K.download({ signal: kokoroJob.ac.signal, onProgress: (l, t) => {
+        kokoroJob.loaded = l;
+        const b = $('kokoro-bar'); if (b) { b.value = l; b.nextSibling.textContent = `${mb(l)} of ${mb(t)}. Keep the app open.`; } } });
+      set.voiceEn = KOKORO + K.VOICES[0][0]; await saveSet(); toast('Kokoro is ready and chosen as the English voice.');
+    } catch (e) { fail(e); } finally { kokoroJob = null; lock?.release?.().catch(() => {}); voiceLook?.(); }
+  };
+  return h('div.row-body.stack', {}, h('b', {}, 'Kokoro, a natural English voice'), h('p.sub', {}, `${about} Download once, ${mb(K.SIZE)}.`), h('button.quiet', { onclick: get }, 'Download'));
 }
 
 /** Natural voices from OpenRouter, for OpenRouter chats only. */
@@ -674,7 +722,12 @@ async function start() {
   }
   const stuck = localStorage.getItem(GUARD);
   if (stuck) { localStorage.removeItem(GUARD); crashNote = `The app closed while ${stuck} was loading. That usually means the model is too big for Safari.`; }
-  await loadAll(); draw();
+  await loadAll();
+  if (localStorage.getItem(K.GUARD)) {
+    localStorage.removeItem(K.GUARD);
+    if (set.voiceEn.startsWith(KOKORO)) { set.voiceEn = ''; await saveSet(); voiceNote = 'The app closed while the Kokoro voice was starting. That usually means Safari ran out of memory, so the phone voice is back. You can choose Kokoro again in Settings.'; }
+  }
+  draw();
 }
 addEventListener('pagehide', () => { mic?.cancel(); V.stopSpeaking(); const c = view.name === 'chat' && chats.find((x) => x.id === view.id); if (c && messages(c).length) saveChat(c); });
 start().catch((e) => { $('app').textContent = 'Tsuzuki could not start: ' + (e.message || e); });

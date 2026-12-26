@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { speakable, chunks, joinHeard, addTo, canSpeak, canListen } from '../js/voice.js';
+import { speakable, chunks, shorten, joinHeard, addTo, canSpeak, canListen } from '../js/voice.js';
 
 test('works without a browser', () => {
   assert.equal(canSpeak, false); assert.equal(canListen, false);
@@ -49,4 +49,13 @@ test('OpenRouter voices get bigger pieces, split by language', () => {
   assert.deepEqual(c.map((x) => [x.lang, x.text]), [['en', 'First sentence here. Second one is here too. Third!'], ['ja', '日本語の文です。もう一つの文です。'], ['en', 'Back to English now.']]);
   const long = chunks(Array.from({ length: 40 }, (_, i) => `This is sentence number ${i}.`).join(' '));
   assert.ok(long.length > 1 && long.every((x) => x.text.length < 450));
+});
+
+test('very long English sentences are split, and no word is lost', () => {
+  const t = Array.from({ length: 90 }, (_, i) => 'word' + i + (i % 9 === 8 ? ',' : '')).join(' ') + '.';
+  const out = shorten([{ text: t, lang: 'en' }, { text: 'あ'.repeat(400), lang: 'ja' }]);
+  assert.ok(out.length > 3 && out.filter((p) => p.lang === 'en').every((p) => p.text.length <= 250));
+  assert.equal(out.filter((p) => p.lang === 'en').map((p) => p.text).join(' '), t);
+  assert.equal(out.at(-1).text.length, 400);
+  assert.ok(shorten([{ text: 'x'.repeat(600), lang: 'en' }]).length === 3);
 });

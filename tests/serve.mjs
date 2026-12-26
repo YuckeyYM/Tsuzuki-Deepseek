@@ -1,7 +1,7 @@
 // Serves the app the way GitHub Pages does: under a folder, with no special headers.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const T = { html: 'text/html', js: 'text/javascript', css: 'text/css', wasm: 'application/wasm', png: 'image/png', webmanifest: 'application/manifest+json', txt: 'text/plain' };
+const T = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', wasm: 'application/wasm', png: 'image/png', webmanifest: 'application/manifest+json', txt: 'text/plain' };
 export const serve = (port) => new Promise((ok) => { const s = http.createServer((q, r) => {
   let p = decodeURIComponent(new URL(q.url, 'http://x').pathname);
   if (!p.startsWith('/tsuzuki/')) { r.writeHead(404); return r.end(); }
