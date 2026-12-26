@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const said = [], recs = [];
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 class Utterance { constructor(text) { this.text = text; } }
 const synth = {
   speaking: false, pending: false, list: () => [{ name: 'Fred', lang: 'en-US', localService: true, voiceURI: 'fred' },
@@ -18,8 +19,39 @@ class Rec {
   hear(...texts) { this.onresult?.({ results: texts.map((t) => [{ transcript: t }]) }); }
 }
 globalThis.speechSynthesis = synth; globalThis.SpeechSynthesisUtterance = Utterance; globalThis.webkitSpeechRecognition = Rec;
+
+// A pretend OpenRouter and a pretend sound card.
+const calls = [], played = [];
+const sp = (voices, formats, more = {}) => [{ type: 'speech', supported_parameters: { voice: { type: 'enum', values: voices }, response_format: { values: formats }, ...more } }];
+const MODELS = { data: [
+  { id: 'google/gemini-3.8-flash-tts', name: 'Google: Gemini 3.8 Flash TTS', output_modalities: sp(['Kore', 'Puck'], ['pcm', 'wav'], { instructions: {} }) },
+  { id: 'hexgrad/kokoro-82m', name: 'hexgrad: Kokoro 82M', output_modalities: sp(['af_heart', 'jf_alpha'], ['mp3', 'pcm'], { speed: {} }) },
+  { id: 'heygen/only-pcm', name: 'PCM only', output_modalities: sp(['nadine'], ['pcm']) },
+  { id: 'fish/no-voices', name: 'No voices', output_modalities: sp([], ['mp3']) },
+] };
+globalThis.fetch = async (url, o = {}) => {
+  url = String(url);
+  if (url.endsWith('/audio/speech/models')) return new Response(JSON.stringify(MODELS));
+  if (url.endsWith('/audio/speech')) {
+    const body = JSON.parse(o.body); calls.push({ body, auth: o.headers.Authorization, signal: o.signal });
+    if (body.voice === 'broke') return new Response(JSON.stringify({ error: { message: 'no credit' } }), { status: 402 });
+    await wait(body.input.includes('slow') ? 300 : 5);
+    if (o.signal?.aborted) throw new DOMException('Stopped', 'AbortError');
+    return new Response(new TextEncoder().encode(body.input));
+  }
+  throw new Error('unexpected fetch ' + url);
+};
+globalThis.AudioContext = class {
+  state = 'running'; destination = {};
+  resume() { return Promise.resolve(); }
+  createBuffer() { return { duration: 0 }; }
+  createBufferSource() {
+    return { connect() {}, stop() { this.stopped = true; },
+      start() { if (this.buffer.text) played.push(this.buffer.text); setTimeout(() => !this.stopped && this.onended?.(), this.buffer.text?.includes('long') ? 400 : 10); } };
+  }
+  async decodeAudioData(ab) { return { duration: 0.05, text: new TextDecoder().decode(ab) }; }
+};
 const V = await import('../js/voice.js');
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('picks natural, local voices, and the one the person chose', () => {
   assert.equal(V.voices('en')[0].name, 'Samantha');
@@ -80,4 +112,53 @@ test('explains a refused microphone', async () => {
   V.listen({ onText() {}, onEnd: (p) => { problem = p; } });
   recs.at(-1).onerror({ error: 'no-speech' }); recs.at(-1).onend();
   assert.equal(problem, '');
+});
+
+test('lists the OpenRouter voices it can play', async () => {
+  const list = await V.cloudVoices();
+  assert.deepEqual(list.map((m) => [m.id, m.format, m.speed, m.instructions]),
+    [['google/gemini-3.8-flash-tts', 'wav', false, true], ['hexgrad/kokoro-82m', 'mp3', true, false]]);
+});
+
+test('an OpenRouter voice reads each language with its own voice, one piece after another', async () => {
+  calls.length = 0; played.length = 0;
+  await V.speakCloud('Hello there, how are you today? 「went」が正しいです。', { id: 'c1', key: 'k-123', model: 'hexgrad/kokoro-82m', voiceEn: 'af_heart', voiceJa: 'jf_alpha', rate: 0.85, zdr: true });
+  assert.deepEqual(calls.map((c) => [c.body.voice, c.body.input]), [['af_heart', 'Hello there, how are you today?'], ['jf_alpha', '「went」が正しいです。']]);
+  assert.equal(calls[0].auth, 'Bearer k-123');
+  assert.deepEqual(calls[0].body.provider, { zdr: true, data_collection: 'deny' });
+  assert.equal(calls[0].body.response_format, 'mp3'); assert.equal(calls[0].body.speed, 0.85);
+  assert.deepEqual(played, ['Hello there, how are you today?', '「went」が正しいです。']);
+  assert.equal(V.speakingId(), null);
+});
+
+test('without a speed setting, the model is told how fast to speak', async () => {
+  calls.length = 0;
+  await V.speakCloud('Please speak slowly now.', { key: 'k', model: 'google/gemini-3.8-flash-tts', voiceEn: 'Kore', voiceJa: 'Kore', rate: 0.85, zdr: false });
+  assert.equal(calls[0].body.response_format, 'wav');
+  assert.equal(calls[0].body.speed, undefined);
+  assert.match(calls[0].body.instructions, /slowly/);
+  assert.equal(calls[0].body.provider, undefined);
+});
+
+test('listening again to the same answer buys nothing new', async () => {
+  calls.length = 0; played.length = 0;
+  const o = { key: 'k', model: 'hexgrad/kokoro-82m', voiceEn: 'af_heart', voiceJa: 'jf_alpha', rate: 1 };
+  await V.speakCloud('Once more with feeling.', o); await V.speakCloud('Once more with feeling.', o);
+  assert.equal(calls.length, 1); assert.equal(played.length, 2);
+});
+
+test('tells why it failed, and that nothing was played', async () => {
+  await assert.rejects(V.speakCloud('Hello there.', { key: 'k', model: 'hexgrad/kokoro-82m', voiceEn: 'broke', voiceJa: 'broke' }),
+    (e) => /credit/.test(e.message) && e.played === 0);
+  assert.equal(V.speakingId(), null);
+});
+
+test('Stop ends the reading and the download', async () => {
+  calls.length = 0; played.length = 0;
+  const p = V.speakCloud('This is a long first part of the answer, read for quite a while.\n次は slow な部分で、作るのに時間がかかります。', { id: 'c2', key: 'k', model: 'hexgrad/kokoro-82m', voiceEn: 'af_heart', voiceJa: 'jf_alpha' });
+  await wait(100); assert.equal(V.speakingId(), 'c2');
+  V.stopSpeaking(); await p;
+  assert.equal(V.speakingId(), null);
+  assert.ok(calls.every((c) => c.signal.aborted));
+  assert.equal(played.length, 1);
 });

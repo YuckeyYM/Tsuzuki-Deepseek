@@ -1,6 +1,6 @@
 // Lets the app open with no internet, and gives Safari the two headers that let
 // a phone model use more than one processor core (GitHub Pages can't send them).
-const V = 'tsuzuki-2';
+const V = 'tsuzuki-3';
 const SHELL = ['./', 'app.css', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png',
   'js/app.js', 'js/continuity.js', 'js/engines.js', 'js/memory.js', 'js/session.js', 'js/store.js', 'js/text.js', 'js/voice.js'];
 self.addEventListener('install', (e) => e.waitUntil(

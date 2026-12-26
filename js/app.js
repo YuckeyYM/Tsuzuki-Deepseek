@@ -40,7 +40,7 @@ const fail = (e) => { if (e?.name !== 'AbortError') toast(e?.message || String(e
 
 // ------------------------------------------------------------------- state
 const DEFAULTS = { key: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true,
-  speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false };
+  speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false, tts: '', ttsEn: '', ttsJa: '' };
 let set = { ...DEFAULTS }, chats = [], prompts = [], view = { name: 'home' };
 const jobs = new Map();       // chat id -> { status, text, ac }
 let queue = Promise.resolve(); // one model call at a time, over all chats
@@ -94,7 +94,11 @@ window.visualViewport?.addEventListener('scroll', fitScreen);
 let mic = null; // the voice typing that is listening now
 const readOut = (c, m) => {
   V.unlock();
-  V.speak(m.content, { id: m.id, rate: set.rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa, localOnly: c.kind === 'phone' }).catch(fail);
+  const phoneVoices = () => V.speak(m.content, { id: m.id, rate: set.rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa, localOnly: c.kind === 'phone' }).catch(fail);
+  // A phone chat never sends its text out, not even to be read aloud.
+  if (c.kind !== 'cloud' || !set.tts || !set.key || !V.canPlay) return phoneVoices();
+  V.speakCloud(m.content, { id: m.id, key: set.key, model: set.tts, voiceEn: set.ttsEn, voiceJa: set.ttsJa, rate: set.rate, zdr: set.zdr })
+    .catch((e) => { if (e.played) return fail(e); toast(e.message + ' The phone reads it instead.'); phoneVoices(); });
 };
 /** The language voice typing listens for: the chat's own choice, or the language of the chat so far. */
 function heardLang(c) {
@@ -587,7 +591,7 @@ VIEWS.settings = () => {
       lab('Your chats'), group(
         row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
         row({ title: 'Bring back a backup', onclick: restore })),
-      h('p.sub', {}, 'Tsuzuki 0.2. Phone models run on wllama and llama.cpp (MIT license).')));
+      h('p.sub', {}, 'Tsuzuki 0.3. Phone models run on wllama and llama.cpp (MIT license).')));
 };
 
 function voiceSettings(flip) {
@@ -601,16 +605,50 @@ function voiceSettings(flip) {
   const speed = h('select', { ariaLabel: 'Speed', onchange: (e) => { set.rate = +e.target.value; saveSet(); } },
     ...[[0.7, 'Slow'], [0.85, 'A little slow'], [1, 'Normal'], [1.15, 'A little fast'], [1.3, 'Fast']].map(([v, t]) => h('option', { value: v, selected: v === set.rate }, t)));
   const tryIt = () => { V.unlock(); V.speak('Hello! This is how answers will sound. こんにちは。日本語はこの声で読みます。', { rate: set.rate, voiceEn: set.voiceEn, voiceJa: set.voiceJa }).catch(fail); };
-  return h('div', {}, lab('Voice'), group(
+  return h('div', {}, lab('Voice on this phone'), group(
     V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, as soon as it is finished. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock() : V.stopSpeaking())) }),
     V.canSpeak && row({ title: 'Speed', right: speed }),
     V.canSpeak && row({ title: 'English voice', right: choose('voiceEn', 'en') }),
     V.canSpeak && row({ title: 'Japanese voice', right: choose('voiceJa', 'ja') }),
     V.canSpeak && row({ title: 'Try the voices', onclick: tryIt }),
     V.canListen && row({ title: 'Voice typing', sub: 'The microphone next to the message box. The browser may send the sound to its maker (Apple, in Safari) to turn it into text.', right: flip('voiceOk') })),
-  V.canSpeak && h('p.sub.vnote', {}, 'Reading aloud uses the voices on this phone, so the text stays here.'
-    + (online ? ' Voices marked online send the text to the browser maker. Phone chats never use them.' : '')
-    + ' Better voices (Enhanced or Premium) can be downloaded in the iPhone Settings, under Accessibility.'));
+  V.canSpeak && h('p.sub.vnote', {}, 'These voices are on this phone, so the text stays here. Safari only offers its basic voices, not the ones you download in the iPhone Settings.'
+    + (online ? ' Voices marked online send the text to the browser maker. Phone chats never use them.' : '')),
+  V.canPlay ? cloudVoiceSettings() : null);
+}
+
+/** Natural voices from OpenRouter, for OpenRouter chats only. */
+function cloudVoiceSettings() {
+  const box = h('div', {}, h('p.sub.vnote', {}, 'Getting the list of voices…'));
+  const fill = (models) => {
+    if (!box.isConnected) return; // Settings was closed meanwhile
+    const m = models.find((x) => x.id === set.tts), pick = V.PICKS.find((x) => x.id === set.tts);
+    const opt = (x) => h('option', { value: x.id, selected: x.id === set.tts }, x.name);
+    const which = h('select', { ariaLabel: 'Voices in OpenRouter chats', onchange: (e) => {
+      const id = e.target.value, p = V.PICKS.find((x) => x.id === id), mm = models.find((x) => x.id === id);
+      set.tts = id; set.ttsEn = p?.en || mm?.voices[0] || ''; set.ttsJa = p?.ja || mm?.voices[0] || ''; saveSet(); fill(models);
+    } },
+    h('option', { value: '' }, 'The phone voices above'),
+    h('optgroup', { label: 'Good to start with' }, ...V.PICKS.map((p) => models.find((x) => x.id === p.id)).filter(Boolean).map(opt)),
+    h('optgroup', { label: 'All' }, ...models.filter((x) => !V.PICKS.some((p) => p.id === x.id)).sort((a, b) => a.name.localeCompare(b.name)).map(opt)));
+    const voice = (k, label) => h('select', { ariaLabel: label, onchange: (e) => { set[k] = e.target.value; saveSet(); } },
+      ...(m?.voices || []).map((v) => h('option', { value: v, selected: v === set[k] }, v)));
+    const tryIt = () => {
+      if (!set.key) return toast('Add your OpenRouter key first.');
+      V.unlock();
+      V.speakCloud('Hello! This is how answers in OpenRouter chats will sound. こんにちは。日本語はこのように聞こえます。',
+        { key: set.key, model: set.tts, voiceEn: set.ttsEn, voiceJa: set.ttsJa, rate: set.rate, zdr: set.zdr }).catch(fail);
+    };
+    box.replaceChildren(lab('Voice in OpenRouter chats'), group(
+      row({ title: 'Read with', sub: m ? pick?.note || 'Priced by OpenRouter per character. See the model on openrouter.ai.' : 'Natural voices from OpenRouter cost a little for each answer read.', right: which }),
+      m && row({ title: 'English voice', right: voice('ttsEn', 'OpenRouter English voice') }),
+      m && row({ title: 'Japanese voice', right: voice('ttsJa', 'OpenRouter Japanese voice') }),
+      m && row({ title: 'Try this voice', sub: 'Costs a fraction of a cent.', onclick: tryIt })),
+    h('p.sub.vnote', {}, "With an OpenRouter voice, the answer's text goes to OpenRouter and the company behind the voice, and each reading is paid from your OpenRouter credit. Listening again to the same answer is free while the app stays open. Phone chats always use the phone voices."
+      + (set.zdr ? ' Only companies that keep nothing are used, as set above, so some voices may not work.' : '')));
+  };
+  V.cloudVoices().then(fill, (e) => box.replaceChildren(lab('Voice in OpenRouter chats'), h('p.sub.vnote', {}, (e.message || "I couldn't get the voices.") + ' Open Settings again to retry.')));
+  return box;
 }
 
 // ------------------------------------------------------------------- start

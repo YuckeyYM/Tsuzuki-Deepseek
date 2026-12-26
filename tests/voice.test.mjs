@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { speakable, joinHeard, addTo, canSpeak, canListen } from '../js/voice.js';
+import { speakable, chunks, joinHeard, addTo, canSpeak, canListen } from '../js/voice.js';
 
 test('works without a browser', () => {
   assert.equal(canSpeak, false); assert.equal(canListen, false);
@@ -42,4 +42,11 @@ test('adds dictation after what is already typed', () => {
   assert.equal(addTo('I think ', 'it is fine'), 'I think it is fine');
   assert.equal(addTo('今日は', 'いい天気'), '今日はいい天気');
   assert.equal(addTo('Hi', ''), 'Hi');
+});
+
+test('OpenRouter voices get bigger pieces, split by language', () => {
+  const c = chunks('First sentence here. Second one is here too. Third!\n日本語の文です。もう一つの文です。\nBack to English now.');
+  assert.deepEqual(c.map((x) => [x.lang, x.text]), [['en', 'First sentence here. Second one is here too. Third!'], ['ja', '日本語の文です。もう一つの文です。'], ['en', 'Back to English now.']]);
+  const long = chunks(Array.from({ length: 40 }, (_, i) => `This is sentence number ${i}.`).join(' '));
+  assert.ok(long.length > 1 && long.every((x) => x.text.length < 450));
 });

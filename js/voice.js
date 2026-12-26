@@ -1,12 +1,15 @@
 // Voice typing (speech to text) and reading answers aloud (text to speech).
 // Reading aloud uses the voices built into the phone, so the text stays on it.
+// OpenRouter chats may use OpenRouter's voices instead: then the text goes to OpenRouter.
 // Voice typing uses the browser's speech recognition: Safari may send the sound to Apple for it.
 
 const CJK = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]/;
 const synth = globalThis.speechSynthesis;
 const Rec = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
+const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
 export const canSpeak = !!synth && typeof globalThis.SpeechSynthesisUtterance === 'function';
 export const canListen = typeof Rec === 'function';
+export const canPlay = typeof Ctx === 'function';
 
 // ------------------------------------------------------------ plain text
 /** Turns a model's Markdown into short pieces to read, each with its language ('en' or 'ja'). */
@@ -38,6 +41,17 @@ export function speakable(md) {
       if (last && last.lang === lang && (t.length < short || last.text.length < short) && last.text.length + t.length < 160) last.text += (lang === 'ja' ? '' : ' ') + t;
       else out.push({ text: t, lang });
     }
+  }
+  return out;
+}
+
+/** Bigger pieces for OpenRouter voices: fewer requests, and the voice flows better. */
+export function chunks(md, max = 450) {
+  const out = [];
+  for (const p of speakable(md)) {
+    const last = out[out.length - 1];
+    if (last && last.lang === p.lang && last.text.length + p.text.length < max) last.text += (p.lang === 'ja' ? '' : ' ') + p.text;
+    else out.push({ ...p });
   }
   return out;
 }
@@ -84,22 +98,34 @@ function voiceFor(lang, uri, localOnly) {
 
 // ----------------------------------------------------------- reading out
 let run = 0, now = null; // now: { id } while something is being read
+let ctx = null, source = null, stopper = null; // for OpenRouter voices
+const audio = () => (ctx ||= new Ctx());
 const changed = new Set();
 export const onSpeaking = (fn) => changed.add(fn);
 const tell = () => changed.forEach((f) => f(now?.id ?? null));
 export const speakingId = () => now?.id ?? null;
 const session = (type) => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* older Safari */ } };
 
-/** Safari only lets a page speak after a tap. Call this inside a tap, before reading out later on. */
+/** Safari only lets a page make sound after a tap. Call this inside a tap, before reading out later on. */
 let unlocked = false;
 export function unlock() {
-  if (!canSpeak || unlocked) return;
-  unlocked = true;
-  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u);
+  if (canSpeak && !unlocked) {
+    unlocked = true;
+    const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u);
+  }
+  if (canPlay) {
+    try {
+      const c = audio(); if (c.state !== 'running') c.resume?.();
+      const s = c.createBufferSource(); s.buffer = c.createBuffer(1, 1, 22050); s.connect(c.destination); s.start(0);
+    } catch { /* no sound yet, so nothing to unlock */ }
+  }
 }
 
 export function stopSpeaking() {
   run++;
+  stopper?.(); stopper = null;
+  try { source?.stop(); } catch { /* already over */ }
+  source = null;
   if (canSpeak && (synth.speaking || synth.pending)) synth.cancel();
   if (now) { now = null; session('auto'); tell(); }
 }
@@ -146,6 +172,107 @@ function sayOne(p, { rate, uri, localOnly }, gone) {
     }, 250);
     synth.speak(u);
   });
+}
+
+// ------------------------------------------------------ OpenRouter voices
+const OR = 'https://openrouter.ai/api/v1';
+/** Good ones to start with, each with a voice for English and one for Japanese. */
+export const PICKS = [
+  { id: 'google/gemini-3.8-flash-tts', en: 'Kore', ja: 'Kore', note: 'Very natural. One voice speaks both English and Japanese. About 2 to 3 cents per 1,000 characters.' },
+  { id: 'elevenlabs/eleven-flash-v2.5', en: 'sarah', ja: 'sarah', note: 'Very natural, and quick to start. 4 cents per 1,000 characters.' },
+  { id: 'hexgrad/kokoro-82m', en: 'af_heart', ja: 'jf_alpha', note: 'Good, and the cheapest: 0.1 cents per 1,000 characters. English and Japanese have separate voices.' },
+];
+let list = null;
+/** OpenRouter's speech models that this app can play. The list is public, so no key is sent. */
+export async function cloudVoices() {
+  if (list) return list;
+  let r;
+  try { r = await fetch(OR + '/audio/speech/models', { credentials: 'omit' }); } catch { throw new Error("I couldn't reach OpenRouter."); }
+  if (!r.ok) throw new Error(`OpenRouter answered with error ${r.status}.`);
+  list = ((await r.json()).data || []).map((m) => {
+    const sp = m.output_modalities?.find((o) => o.type === 'speech')?.supported_parameters || {};
+    const formats = sp.response_format?.values || ['mp3'];
+    return { id: m.id, name: m.name || m.id, voices: sp.voice?.values || [], format: formats.includes('mp3') ? 'mp3' : formats.includes('wav') ? 'wav' : null,
+      speed: 'speed' in sp, instructions: 'instructions' in sp };
+  }).filter((m) => m.format && m.voices.length);
+  return list;
+}
+
+const cache = new Map(); // what was already bought stays here for a while, so Listen again costs nothing
+function trouble(status, j, zdr) {
+  const m = String(j?.error?.message || '').slice(0, 160);
+  if (status === 401) return new Error("OpenRouter doesn't accept your key.");
+  if (status === 402) return new Error('Your OpenRouter credit or key limit is used up.');
+  if (status === 404 && zdr) return new Error('No company that keeps nothing offers this voice.');
+  if (status === 429) return new Error('OpenRouter is busy right now.');
+  return new Error(`OpenRouter couldn't read this aloud (error ${status}). ${m}`.trim());
+}
+async function fetchAudio(p, o, signal) {
+  const voice = p.lang === 'ja' ? o.voiceJa : o.voiceEn;
+  const k = [o.model, voice, o.rate, p.text].join('|');
+  if (cache.has(k)) return cache.get(k);
+  const body = { model: o.model, input: p.text, voice, response_format: o.info.format };
+  if (o.rate !== 1) {
+    if (o.info.speed) body.speed = o.rate;
+    else if (o.info.instructions) body.instructions = o.rate < 1 ? 'Speak slowly and clearly.' : 'Speak a little faster than usual.';
+  }
+  if (o.zdr) body.provider = { zdr: true, data_collection: 'deny' };
+  let r;
+  try {
+    r = await fetch(OR + '/audio/speech', { method: 'POST', signal, credentials: 'omit',
+      headers: { Authorization: 'Bearer ' + o.key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch (e) { if (e.name === 'AbortError') throw e; throw new Error("I couldn't reach OpenRouter."); }
+  if (!r.ok) throw trouble(r.status, await r.json().catch(() => null), o.zdr);
+  const buf = await audio().decodeAudioData(await r.arrayBuffer());
+  cache.set(k, buf);
+  if (cache.size > 40) cache.delete(cache.keys().next().value);
+  return buf;
+}
+function play(buf, gone) {
+  return new Promise((ok) => {
+    const c = audio(), s = c.createBufferSource();
+    s.buffer = buf; s.connect(c.destination);
+    let done = false;
+    const end = () => { if (done) return; done = true; clearInterval(watch); if (source === s) source = null; ok(); };
+    s.onended = end; source = s; s.start();
+    // If iOS pauses the sound, onended never comes: give up after the clip's length and a bit.
+    const until = Date.now() + buf.duration * 1000 + 3000;
+    const watch = setInterval(() => { if (gone() || Date.now() > until) end(); }, 200);
+  });
+}
+/**
+ * Reads text with an OpenRouter voice. The next piece is fetched while one plays.
+ * If it fails, the error says how many pieces were played (e.played), so the caller can use the phone's voice instead.
+ */
+export async function speakCloud(text, { id = null, key, model, voiceEn, voiceJa, rate = 1, zdr = true } = {}) {
+  if (!canPlay) throw Object.assign(new Error('This browser cannot play sound.'), { played: 0 });
+  stopSpeaking();
+  const mine = ++run;
+  const pieces = chunks(text);
+  if (!pieces.length) return;
+  const ac = new AbortController();
+  now = { id }; stopper = () => ac.abort(); tell();
+  session('playback');
+  let played = 0;
+  try {
+    const info = (await cloudVoices().catch(() => [])).find((m) => m.id === model) || { format: 'mp3', speed: false, instructions: false };
+    const o = { key, model, voiceEn, voiceJa, rate, zdr, info };
+    const c = audio(); if (c.state !== 'running') await c.resume?.().catch(() => {});
+    let next = fetchAudio(pieces[0], o, ac.signal); next.catch(() => {});
+    for (let i = 0; i < pieces.length; i++) {
+      const buf = await next;
+      if (mine !== run) return;
+      if (i + 1 < pieces.length) { next = fetchAudio(pieces[i + 1], o, ac.signal); next.catch(() => {}); }
+      await play(buf, () => mine !== run);
+      if (mine !== run) return;
+      played++;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError' || mine !== run) return;
+    e.played = played; throw e;
+  } finally {
+    if (mine === run) { now = null; stopper = null; session('auto'); tell(); }
+  }
 }
 
 // ----------------------------------------------------------- voice typing

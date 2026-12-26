@@ -6,7 +6,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - **System prompts** have a full-screen editor. Dictate, paste, or bring in notes from the Files app, and pick a saved prompt for a chat.
 - **Long chats carry on.** Before the model's memory is full, the chat's own model sums up the older part, and the chat goes on with the summary and the latest messages. Nothing is deleted, and you can fix a summary by hand.
 - **Memory** keeps notes about you and about what is going on, and new chats start with them.
-- **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice.
+- **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice. OpenRouter chats can use OpenRouter's much more natural voices (Gemini, ElevenLabs, Kokoro and others).
 
 ## Privacy
 
@@ -15,6 +15,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - The page can only talk to its own address, openrouter.ai and Hugging Face (for model downloads). The browser blocks the rest.
 - OpenRouter chats ask for zero data retention unless you turn that off.
 - Reading aloud uses the voices on the phone, so the text stays there. Phone chats never use a browser's online voices.
+- With an OpenRouter voice, the answer's text goes to OpenRouter and the voice company, and each reading is paid from your OpenRouter credit. Only OpenRouter chats can use them; phone chats always use the phone's voices.
 - Voice typing uses the browser's speech recognition, which may send the sound to Apple (in Safari), also in phone chats. The app asks before the first use. The keyboard's microphone is the other way to dictate.
 
 ## Good to know
