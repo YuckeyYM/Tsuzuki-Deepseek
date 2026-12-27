@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.12'; // on every screen. 0.12 goes with tsuzuki-12 in sw.js: raise both together
+const VERSION = '0.13'; // on every screen. 0.13 goes with tsuzuki-13 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -123,13 +123,21 @@ const phoneRead = (text, more) => {
 };
 let kokoroJob = null; // { loaded, total, ac } while it downloads
 let voiceLook = null; // draws the voice settings again, for when a download ends
+// A phone chat never sends its text out, not even to be read aloud.
+const cloudReads = (c) => c.kind === 'cloud' && !!set.tts && !!set.key && V.canPlay;
+const kokoroReads = (c) => !cloudReads(c) && set.voiceEn.startsWith(KOKORO);
+/** Gets the voice ready while the model still thinks about its answer. */
+function warmVoice(c) {
+  if (cloudReads(c)) V.cloudVoices().catch(() => {}); // the public list says which sound format the voice has
+  else if (kokoroReads(c) && c.kind === 'cloud') K.warm();
+}
+/** Reads a message. Its content may be a V.growing() text that is still being written. */
 const readOut = (c, m) => {
   V.unlock();
-  const phoneVoices = () => phoneRead(m.content, { id: m.id, localOnly: c.kind === 'phone' });
-  // A phone chat never sends its text out, not even to be read aloud.
-  if (c.kind !== 'cloud' || !set.tts || !set.key || !V.canPlay) return phoneVoices();
+  const phoneVoices = (text = m.content) => phoneRead(text, { id: m.id, localOnly: c.kind === 'phone' });
+  if (!cloudReads(c)) return phoneVoices();
   V.speakCloud(m.content, { id: m.id, key: set.key, model: set.tts, voiceEn: set.ttsEn, voiceJa: set.ttsJa, rate: set.rate, zdr: set.zdr })
-    .catch((e) => { if (e.played) return fail(e); toast(e.message + ' The phone reads it instead.'); phoneVoices(); });
+    .catch((e) => { toast(e.message + (e.played ? ' The phone reads the rest.' : ' The phone reads it instead.')); phoneVoices(e.rest); });
 };
 /** The language voice typing listens for: the chat's own choice, or the language of the chat so far. */
 function heardLang(c) {
@@ -334,7 +342,7 @@ VIEWS.chat = () => {
     if (c.noted?.length && !job) nodes.push(h('div.noted', {}, h('b', {}, 'Noted'), ...c.noted.map((x) => h('span', {}, noteText(x.note))),
       h('button.tap', { onclick: async () => { for (const x of c.noted) await undoNote(x); c.noted = null; saveChat(c); full(); toast('Forgotten'); } }, 'Undo')));
     if (fresh) nodes.push(h('p.sub', {}, c.kind === 'phone' ? 'Everything you write here, summaries included, stays on this phone.' : 'What you write here goes to OpenRouter and the company that runs the model.'));
-    live = job ? h('div.msg.assistant', {}, h('div.bub')) : null;
+    live = job ? h('div.msg.assistant', {}, h('div.bub'), V.speakingId() === job.mid && h('div.acts', {}, act('Stop reading', () => V.stopSpeaking(), true))) : null;
     if (job) nodes.push(live, h('div.status'));
     if (!job && c.error) nodes.push(h('div.err', { role: 'alert' }, c.error, lastM?.role === 'user' ? h('button.quiet', { onclick: () => { c.error = null; answer(c); full(true); } }, 'Try again') : null));
     else if (!job && lastM?.role === 'user') nodes.push(h('button.quiet', { onclick: () => { answer(c); full(true); } }, 'Get the answer'));
@@ -391,9 +399,17 @@ const GUARD = 'tsuzuki-loading';
 let crashNote = '', voiceNote = '';
 function answer(c) {
   if (jobs.has(c.id)) return;
-  const job = { status: 'Starting…', text: '', ac: new AbortController() };
+  const job = { status: 'Starting…', text: '', ac: new AbortController(), mid: C.newId() };
   jobs.set(c.id, job);
-  if (set.speak) V.unlock(); // still inside the tap that asked for the answer
+  if (set.speak) { V.unlock(); warmVoice(c); } // still inside the tap that asked for the answer
+  let aloud = null; // the answer while it is written and read at the same time
+  const mayRead = () => set.speak && view.name === 'chat' && view.id === c.id && !document.hidden && !cover;
+  const readAlong = () => {
+    if (aloud) return aloud.push(job.text);
+    // A phone model and Kokoro would slow each other down, so there Kokoro waits for the whole answer.
+    if (!job.text.trim() || !mayRead() || (c.kind === 'phone' && kokoroReads(c))) return;
+    aloud = V.growing(); aloud.push(job.text); readOut(c, { id: job.mid, content: aloud });
+  };
   const st = (t) => { job.status = t; paint(c.id); };
   queue = queue.then(async () => {
     let lock;
@@ -405,11 +421,12 @@ function answer(c) {
       const said = await reply(c, opts(c), {
         status: (t) => { if (!t) { localStorage.removeItem(GUARD); t = 'Reading…'; } st(t); },
         thinking: () => { if (!job.text) st('Thinking…'); },
-        text: (t) => { job.text = t.replace(/<think>[\s\S]*?(<\/think>|$)/gi, ''); job.status = ''; paint(c.id); },
+        text: (t) => { job.text = t.replace(/<think>[\s\S]*?(<\/think>|$)/gi, ''); job.status = ''; readAlong(); paint(c.id); },
         carried: () => { saveChat(c); paint(c.id, true); },
-      }, job.ac.signal);
+      }, job.ac.signal, job.mid);
+      aloud?.end(said.content);
       await saveChat(c);
-      if (set.speak && view.name === 'chat' && view.id === c.id && !document.hidden && !cover) readOut(c, said);
+      if (!aloud && mayRead()) readOut(c, said);
       c.noted = null;
       if (c.kind === 'phone' && newSince(c) >= 4 && !c.noMemory && set.memory) { job.text = ''; paint(c.id, true); st('Taking notes…'); }
       await remember(c, 4, job.ac.signal);
@@ -420,6 +437,7 @@ function answer(c) {
         catch (e) { if (e.name !== 'TooLongError' && e.name !== 'AbortError') throw e; } // the next message tries again
       }
     } catch (e) {
+      if (aloud && !aloud.done) { aloud.end(); if (V.speakingId() === job.mid) V.stopSpeaking(); }
       if (e.name === 'AbortError') {
         if (job.text.trim()) part(c).messages.push({ id: C.newId(), role: 'assistant', content: job.text.trim(), at: Date.now(), cut: true });
       } else c.error = explain(e, c);
@@ -754,7 +772,7 @@ function voiceSettings(flip) {
       ...[[0.7, 'Slow'], [0.85, 'A little slow'], [1, 'Normal'], [1.15, 'A little fast'], [1.3, 'Fast']].map(([v, t]) => h('option', { value: v, selected: v === set.rate }, t)));
     const tryIt = () => { V.unlock(); phoneRead('Hello! This is how answers will sound. こんにちは。日本語はこの声で読みます。'); };
     box.replaceChildren(lab('Voice on this phone'), group(
-      V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, as soon as it is finished. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock() : V.stopSpeaking())) }),
+      V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, while it is still being written. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock() : V.stopSpeaking())) }),
       V.canSpeak && row({ title: 'Speed', right: speed }),
       V.canSpeak && row({ title: 'English voice', right: choose('voiceEn', 'en') }),
       V.canSpeak && row({ title: 'Japanese voice', right: choose('voiceJa', 'ja') }),

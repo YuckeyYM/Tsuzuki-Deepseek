@@ -186,3 +186,33 @@ test('stopping while the downloaded voice is still working says nothing more', a
   await wait(120); assert.equal(V.speakingId(), 'k3'); V.stopSpeaking(); await p;
   assert.deepEqual([played, said], [[], []]);
 });
+
+const TTS = { key: 'k', model: 'hexgrad/kokoro-82m', voiceEn: 'af_heart', voiceJa: 'jf_alpha' };
+test('reading starts while the answer is still being written', async () => {
+  for (const read of [(t) => V.speak(t, { id: 'g' }), (t) => V.speakCloud(t, { id: 'g', ...TTS })]) {
+    said.length = calls.length = played.length = 0; const heard = () => [...said.map((u) => u.text), ...played];
+    const src = V.growing(); src.push('Thinking about it, '); const p = read(src); await wait(120); assert.deepEqual(heard(), []); assert.equal(V.speakingId(), 'g');
+    src.push('Thinking about it, I agree. And the'); await wait(150); assert.deepEqual(heard(), ['Thinking about it, I agree.']); assert.equal(V.speakingId(), 'g', 'waits for more');
+    src.end('Thinking about it, I agree. And the rest is here.'); await p; assert.deepEqual(heard(), ['Thinking about it, I agree.', 'And the rest is here.']); assert.equal(V.speakingId(), null);
+  }
+});
+test('stopping while it waits for more text ends the reading', async () => {
+  for (const read of [(t) => V.speak(t, { id: 'w' }), (t) => V.speakCloud(t, { id: 'w', ...TTS })]) {
+    const src = V.growing(); src.push('Only this one is ready. And'); const p = read(src); await wait(250); said.length = calls.length = 0;
+    V.stopSpeaking(); await p; src.end('Only this one is ready. And this one is late.'); await wait(120); assert.equal(V.speakingId(), null); assert.deepEqual([said.length, calls.length], [0, 0]);
+  }
+});
+test('OpenRouter makes two pieces ahead at most, and the first is short', async () => {
+  calls.length = 0; const text = Array.from({ length: 60 }, (_, i) => `This long story goes on with number ${i}.`).join(' ');
+  const p = V.speakCloud(text, { id: 'a', ...TTS }); await wait(120);
+  assert.equal(calls.length, 3); assert.equal(calls[0].body.input, 'This long story goes on with number 0.'); V.stopSpeaking(); await p;
+});
+test('if OpenRouter fails in the middle, the phone goes on from there', async () => {
+  said.length = calls.length = played.length = 0; const real = globalThis.fetch;
+  globalThis.fetch = async (u, o) => (o?.body?.includes('Broken') ? new Response('{}', { status: 429 }) : real(u, o));
+  const src = V.growing(); src.push('A fine opening sentence. Broken is the second one. And'); let e;
+  try { await V.speakCloud(src, { id: 'f', ...TTS }); } catch (x) { e = x; } finally { globalThis.fetch = real; }
+  assert.match(e.message, /busy/); assert.equal(e.played, 1); assert.deepEqual(played, ['A fine opening sentence.']);
+  const p = V.speak(e.rest, { id: 'f' }); src.end('A fine opening sentence. Broken is the second one. And this is the last.'); await p;
+  assert.deepEqual(said.map((u) => u.text), ['Broken is the second one.', 'And this is the last.']);
+});

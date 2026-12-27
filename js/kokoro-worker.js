@@ -25,7 +25,9 @@ let line = Promise.resolve(); // one sentence at a time
 self.onmessage = ({ data: { id, text, voice, speed } }) => {
   line = line.then(async () => {
     try {
-      const out = await (await (tts ||= load())).generate(text, { voice, speed });
+      const voices = await (tts ||= load());
+      if (!text) return self.postMessage({ id }); // only woken up
+      const out = await voices.generate(text, { voice, speed });
       self.postMessage({ id, samples: out.audio, rate: out.sampling_rate }, [out.audio.buffer]);
     } catch (e) { self.postMessage({ id, error: String(e?.message || e) }); }
   });

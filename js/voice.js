@@ -45,15 +45,78 @@ export function speakable(md) {
   return out;
 }
 
-/** Bigger pieces for OpenRouter voices: fewer requests, and the voice flows better. */
-export function chunks(md, max = 450) {
-  const out = [];
-  for (const p of speakable(md)) {
-    const last = out[out.length - 1];
-    if (last && last.lang === p.lang && last.text.length + p.text.length < max) last.text += (p.lang === 'ja' ? '' : ' ') + p.text;
-    else out.push({ ...p });
+// ------------------------------------------- a text that is still being written
+const bell = () => { let go, p = new Promise((r) => { go = r; }); return { wait: () => p, ring() { const g = go; p = new Promise((r) => { go = r; }); g(); } }; };
+/** An answer that is still being written. push() gets everything so far, end() the finished text. */
+export function growing() {
+  const b = bell();
+  return { text: '', done: false, wait: b.wait, push(t) { this.text = String(t).trimStart(); b.ring(); }, end(t) { if (t != null) this.text = String(t).trimStart(); this.done = true; b.ring(); } };
+}
+const tooShort = (p) => p.text.length < (p.lang === 'ja' ? 6 : 12);
+/** How much of an unfinished text can be read already: whole sentences, and nothing inside code or a link. */
+function whole(t) {
+  const ends = [...t.matchAll(/\n|[.!?][*_"”’)]*(?=\s)|[。！？]/g)].map((m) => m.index + m[0].length).reverse();
+  for (const n of ends) {
+    const part = t.slice(0, n), line = part.slice(part.lastIndexOf('\n') + 1);
+    if (part.split('```').length % 2 === 0 || line.split('`').length % 2 === 0 || /\[[^\]]*$|\]\([^)]*$/.test(line) || /^\s*\d+[.)]$/.test(line)) continue;
+    const pieces = speakable(part);
+    if (!pieces.length || !tooShort(pieces.at(-1))) return n; // a very short end waits for the next sentence
   }
-  return out;
+  return 0;
+}
+/** Hands out the sentences of a text one by one, also while it is still being written. */
+export class Reader {
+  constructor(src, used = '', first = []) { this.src = typeof src === 'string' ? { text: src, done: true } : src; this.used = used; this.line = first; this.closed = false; }
+  /** The next piece, null at the end, or undefined when it isn't written yet. */
+  peek() {
+    if (this.closed) return null;
+    if (this.line.length) return this.line[0];
+    const { text, done } = this.src;
+    if (!text.startsWith(this.used)) { if (done) return null; this.used = ''; } // the model started over
+    const rest = text.slice(this.used.length), n = done ? rest.length : whole(rest);
+    if (n) { this.used += rest.slice(0, n); this.line = speakable(rest.slice(0, n)); }
+    return this.line[0] || (done ? null : undefined);
+  }
+  take() { const p = this.peek(); if (p) this.line.shift(); return p; }
+  back(...pieces) { this.line.unshift(...pieces); }
+  async next() { while (this.peek() === undefined) await this.src.wait(); return this.take(); }
+  /** Another voice goes on from here, starting with these pieces. */
+  handOver(pieces) { this.closed = true; return new Reader(this.src, this.used, [...pieces, ...this.line]); }
+}
+const readerOf = (x) => (x instanceof Reader ? x : new Reader(x));
+
+/** Cuts a long first sentence at a comma, so the first sound is there sooner. */
+function opening(p) {
+  const [long, least] = p.lang === 'ja' ? [45, 12] : [110, 35];
+  const at = p.text.length > long ? p.text.slice(least).search(p.lang === 'ja' ? /、/ : /[,;:] /) : -1, cut = at + least + 1;
+  return at < 0 || p.text.length - cut < 10 ? [p] : [{ ...p, text: p.text.slice(0, cut).trim() }, { ...p, text: p.text.slice(cut).trim() }];
+}
+/** Pieces for OpenRouter voices: one sentence first, so it starts soon, then bigger ones, so the voice flows better. */
+export function chunks(reader) {
+  let i = 0;
+  return async () => {
+    let p = await reader.next(); if (!p) return null;
+    if (!i) { const [a, b] = opening(p); p = a; if (b) reader.back(b); }
+    const max = (p.lang === 'ja' ? [0, 80, 200] : [0, 160, 450])[Math.min(i++, 2)]; // Japanese takes longer to say
+    let text = p.text;
+    for (let q; (q = reader.peek()) && q.lang === p.lang && text.length + q.text.length < max;) { reader.take(); text += (p.lang === 'ja' ? '' : ' ') + q.text; }
+    return { text, lang: p.lang };
+  };
+}
+/** Has the sound of up to `most` pieces made ahead of the one that is playing. make() may give nothing for a piece that needs no sound made. */
+class Ahead {
+  constructor(next, make, most) { this.q = []; this.b = bell(); this.over = this.off = false; this.#run(next, make, most); }
+  async #run(next, make, most) {
+    try {
+      while (!this.off) {
+        if (this.q.length >= 8 || this.q.filter((p) => p.sound).length >= most) { await this.b.wait(); continue; }
+        const p = await next(); if (!p || this.off) break;
+        const sound = make(p); sound?.catch(() => {}); this.q.push({ ...p, sound }); this.b.ring();
+      }
+    } finally { this.over = true; this.b.ring(); }
+  }
+  async next() { while (!this.q.length && !this.over && !this.off) await this.b.wait(); if (this.off) return null; const p = this.q.shift(); this.b.ring(); return p || null; }
+  stop() { this.off = true; this.b.ring(); }
 }
 
 /** Kokoro cuts off very long sentences, so those are split at a comma or a space. */
@@ -145,6 +208,7 @@ export function stopSpeaking() {
 
 /**
  * Reads text aloud, one sentence at a time (Safari sometimes stops after the first one of a long text).
+ * The text may be a growing() one: then it starts with the first sentence that is ready.
  * natural(text) may make the sound of an English sentence ({ samples, rate }). If it fails, the phone's voice goes on from there.
  */
 export async function speak(text, { id = null, rate = 1, voiceEn = '', voiceJa = '', localOnly = false, natural = null, onTrouble } = {}) {
@@ -152,31 +216,34 @@ export async function speak(text, { id = null, rate = 1, voiceEn = '', voiceJa =
   stopSpeaking();
   const mine = ++run;
   if (!canPlay) natural = null;
-  const pieces = natural ? shorten(speakable(text)) : speakable(text);
-  if (!pieces.length) return;
+  const reader = readerOf(text);
+  if (reader.peek() === null) return;
   now = { id }; tell();
   session('playback');
+  const make = (p) => {
+    if (!natural || p.lang !== 'en') return null;
+    const k = ['kokoro', voiceEn, rate, p.text].join('|');
+    return cache.has(k) ? Promise.resolve(cache.get(k)) : natural(p.text).then(({ samples, rate: hz }) => {
+      const b = audio().createBuffer(1, samples.length, hz); b.copyToChannel(samples, 0); keep(k, b); return b;
+    });
+  };
+  let first = true;
+  const next = async () => {
+    const p = await reader.next(); if (!p || !natural) return p;
+    const [a, ...more] = (first ? opening(p) : [p]).flatMap((x) => shorten([x])); first = false;
+    reader.back(...more); return a;
+  };
+  const line = new Ahead(next, make, 1); // the next English one is made ahead, also while Japanese is read
+  stopper = () => line.stop();
   await new Promise((r) => setTimeout(r, 80)); // speaking right after cancel() is sometimes dropped
   // Safari fills in its list of voices a moment after the page opens.
   if (!synth.getVoices().length) await new Promise((r) => { const t = setTimeout(r, 1500); synth.addEventListener?.('voiceschanged', () => { clearTimeout(t); r(); }, { once: true }); });
-  const jobs = new Map();
-  const make = (i) => {
-    if (i < 0 || jobs.has(i)) return;
-    const k = ['kokoro', voiceEn, rate, pieces[i].text].join('|');
-    const job = cache.has(k) ? Promise.resolve(cache.get(k)) : natural(pieces[i].text).then(({ samples, rate: hz }) => {
-      const b = audio().createBuffer(1, samples.length, hz); b.copyToChannel(samples, 0); keep(k, b); return b;
-    });
-    job.catch(() => {}); jobs.set(i, job);
-  };
   try {
-    for (const [i, p] of pieces.entries()) {
-      if (mine !== run) return;
-      if (natural) make(pieces.findIndex((x, j) => j >= i && x.lang === 'en')); // the next English one, also while Japanese is read
-      if (natural && p.lang === 'en') {
+    for (let p; mine === run && (p = await line.next());) {
+      if (p.sound && natural) {
         try {
-          const buf = await jobs.get(i); jobs.delete(i);
+          const buf = await p.sound;
           if (mine !== run) return;
-          make(pieces.findIndex((x, j) => j > i && x.lang === 'en'));
           await play(buf, () => mine !== run);
           continue;
         } catch (e) { if (mine !== run) return; natural = null; onTrouble?.(e); }
@@ -184,7 +251,8 @@ export async function speak(text, { id = null, rate = 1, voiceEn = '', voiceJa =
       await sayOne(p, { rate, uri: p.lang === 'ja' ? voiceJa : voiceEn, localOnly }, () => mine !== run);
     }
   } finally {
-    if (mine === run) { now = null; session('auto'); tell(); }
+    line.stop();
+    if (mine === run) { now = null; stopper = null; session('auto'); tell(); }
   }
 }
 function sayOne(p, { rate, uri, localOnly }, gone) {
@@ -278,36 +346,38 @@ function play(buf, gone) {
   });
 }
 /**
- * Reads text with an OpenRouter voice. The next piece is fetched while one plays.
- * If it fails, the error says how many pieces were played (e.played), so the caller can use the phone's voice instead.
+ * Reads text with an OpenRouter voice. The text may be a growing() one. The next two pieces are fetched while one plays.
+ * If it fails, the error says how many pieces were played (e.played) and has what is left (e.rest), so the phone's voice can go on from there.
  */
 export async function speakCloud(text, { id = null, key, model, voiceEn, voiceJa, rate = 1, zdr = true } = {}) {
-  if (!canPlay) throw Object.assign(new Error('This browser cannot play sound.'), { played: 0 });
+  if (!canPlay) throw Object.assign(new Error('This browser cannot play sound.'), { played: 0, rest: text });
   stopSpeaking();
   const mine = ++run;
-  const pieces = chunks(text);
-  if (!pieces.length) return;
+  const reader = readerOf(text);
+  if (reader.peek() === null) return;
   const ac = new AbortController();
-  now = { id }; stopper = () => ac.abort(); tell();
+  let line = null, p = null, played = 0;
+  now = { id }; stopper = () => { ac.abort(); line?.stop(); }; tell();
   session('playback');
-  let played = 0;
   try {
+    const c = audio(); if (c.state !== 'running') c.resume?.()?.catch(() => {});
     const info = (await cloudVoices().catch(() => [])).find((m) => m.id === model) || { format: 'mp3', speed: false, instructions: false };
+    if (mine !== run) return;
     const o = { key, model, voiceEn, voiceJa, rate, zdr, info };
-    const c = audio(); if (c.state !== 'running') await c.resume?.().catch(() => {});
-    let next = fetchAudio(pieces[0], o, ac.signal); next.catch(() => {});
-    for (let i = 0; i < pieces.length; i++) {
-      const buf = await next;
+    line = new Ahead(chunks(reader), (x) => fetchAudio(x, o, ac.signal), 2);
+    while ((p = await line.next())) {
+      const buf = await p.sound;
       if (mine !== run) return;
-      if (i + 1 < pieces.length) { next = fetchAudio(pieces[i + 1], o, ac.signal); next.catch(() => {}); }
       await play(buf, () => mine !== run);
       if (mine !== run) return;
       played++;
     }
   } catch (e) {
     if (e.name === 'AbortError' || mine !== run) return;
-    e.played = played; throw e;
+    const left = [p, ...(line?.q || [])].filter(Boolean).map((x) => ({ text: x.text, lang: x.lang }));
+    e.played = played; e.rest = reader.handOver(left); ac.abort(); throw e;
   } finally {
+    line?.stop();
     if (mine === run) { now = null; stopper = null; session('auto'); tell(); }
   }
 }

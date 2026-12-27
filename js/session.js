@@ -98,7 +98,7 @@ export async function planPicture(chat, m, opts, { signal, status = () => {}, st
  * Answers the last user message. `hooks`: status(text), text(full), thinking(), carried(part)
  * Resolves to the new assistant message, already in the chat.
  */
-export async function reply(chat, opts, hooks, signal) {
+export async function reply(chat, opts, hooks, signal, id = C.newId()) {
   const e = engineFor(chat);
   await e.ready(chat, opts, hooks.status);
   pickNotes(chat, e.ctx());
@@ -129,7 +129,7 @@ export async function reply(chat, opts, hooks, signal) {
   }
   const text = r.text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').trim();
   if (!text) throw new Error(r.finish === 'length' ? 'The model used all its room for thinking and wrote no answer. Try again or pick another model.' : 'The model gave an empty answer. Try again.');
-  const m = { id: C.newId(), role: 'assistant', content: text, at: Date.now(), cut: r.finish === 'length', looped: r.finish === 'loop' || undefined, speed: Math.round(r.speed * 10) / 10 || undefined };
+  const m = { id, role: 'assistant', content: text, at: Date.now(), cut: r.finish === 'length', looped: r.finish === 'loop' || undefined, speed: Math.round(r.speed * 10) / 10 || undefined };
   part(chat).messages.push(m);
   return m;
 }

@@ -7,7 +7,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - **Long chats carry on.** Before the model's memory is full, the chat's own model sums up the older part, and the chat goes on with the summary and the latest messages. Nothing is deleted, and you can fix a summary by hand.
 - **Memory** keeps notes about you and about what is going on, and new chats start with them.
 - **Pictures.** Tap Picture under an answer to get its most iconic moment as a black silhouette: a person, or two, with a few things and a place. As steps shows the answer as a flow instead, and in an OpenRouter chat an image model that you pick (Krea 2 Medium, Qwen Image 3 or FLUX 3 Image Klein) can draw the scene. A picture can be saved to Photos or shared.
-- **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice. OpenRouter chats can use OpenRouter's much more natural voices (Gemini, ElevenLabs, Kokoro and others). Kokoro's English voices can also be downloaded (about 110 MB) and then run on the phone, with no internet.
+- **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself, starting with its first sentence while the rest is still being written. English and Japanese each get their own voice. OpenRouter chats can use OpenRouter's much more natural voices (Gemini, ElevenLabs, Kokoro and others). Kokoro's English voices can also be downloaded (about 110 MB) and then run on the phone, with no internet.
 
 ## Privacy
 
@@ -16,7 +16,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - The page can only talk to its own address, openrouter.ai and Hugging Face (for model downloads). The browser blocks the rest.
 - OpenRouter chats ask for zero data retention unless you turn that off.
 - Reading aloud uses the voices on the phone, so the text stays there. Phone chats never use a browser's online voices.
-- With an OpenRouter voice, the answer's text goes to OpenRouter and the voice company, and each reading is paid from your OpenRouter credit. Only OpenRouter chats can use them; phone chats always use the phone's voices.
+- With an OpenRouter voice, the answer's text goes to OpenRouter and the voice company, and each reading is paid from your OpenRouter credit. Up to two pieces are made ahead of the one you hear, so stopping early can cost a little more than you heard. Only OpenRouter chats can use them; phone chats always use the phone's voices.
 - The downloaded Kokoro voice runs on the phone, in a worker that can only reach the app's own address. The text stays there.
 - Voice typing uses the browser's speech recognition, which may send the sound to Apple (in Safari), also in phone chats. The app asks before the first use. The keyboard's microphone is the other way to dictate.
 - A picture is planned by the chat's own model: it picks a pose, things and a place from the app's lists (or emoji and short labels for steps), and the app draws them with its own silhouettes. For a phone chat the app looks for words in the answer itself, and nothing leaves the phone. In an OpenRouter chat it is one more question to the same model, and costs about as much as a short message.
@@ -33,7 +33,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 
 ## For developers
 
-Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/picture.js` plans and draws the pictures, `js/scene.js` the scenes with people, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-12` is 0.12), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/picture.js` plans and draws the pictures, `js/scene.js` the scenes with people, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-13` is 0.13), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
 
     node --test tests/*.test.mjs
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright

@@ -47,15 +47,19 @@ export async function remove() {
 // ---------------------------------------------------------------- speaking
 export const GUARD = 'tsuzuki-kokoro'; // still there at the next start = Safari closed the app while the voice was loading
 const PATIENCE = 45000; // then the phone's voice takes over
-let worker = null, n = 0, idle = 0;
+let worker = null, n = 0, idle = 0, late = 0;
 const waiting = new Map();
 /** Frees the memory. The next sentence starts it again. */
 export function rest(why) {
-  clearTimeout(idle); worker?.terminate(); worker = null;
+  clearTimeout(idle); clearTimeout(late); worker?.terminate(); worker = null;
   localStorage.removeItem(GUARD);
   for (const w of waiting.values()) w.no(new Error(why || 'The Kokoro voice was stopped.'));
   waiting.clear();
 }
+/** Sentences are made one after another, so the clock runs for the one whose turn it is. */
+const watch = () => { clearTimeout(late); if (waiting.size) late = setTimeout(() => rest('The Kokoro voice takes too long on this phone.'), PATIENCE); };
+/** Starts the voice before there is something to say, because that takes a few seconds. */
+export const warm = () => { if (!worker) say('').catch(() => {}); };
 /** Makes the sound of one English sentence: { samples, rate }. */
 export function say(text, voice, speed = 1) {
   clearTimeout(idle);
@@ -64,7 +68,7 @@ export function say(text, voice, speed = 1) {
     worker = new Worker(new URL('./kokoro-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.broken) return rest("The Kokoro voice couldn't start.");
-      const w = waiting.get(data.id); waiting.delete(data.id);
+      const w = waiting.get(data.id); waiting.delete(data.id); watch();
       localStorage.removeItem(GUARD);
       if (!waiting.size) { clearTimeout(idle); idle = setTimeout(rest, 90000); }
       if (!data.error) return w?.ok(data);
@@ -74,9 +78,8 @@ export function say(text, voice, speed = 1) {
     worker.onerror = (e) => { e.preventDefault?.(); rest("The Kokoro voice couldn't start."); };
   }
   return new Promise((ok, no) => {
-    const id = ++n, late = setTimeout(() => rest('The Kokoro voice takes too long on this phone.'), PATIENCE);
-    const end = (fn) => (x) => { clearTimeout(late); fn(x); };
-    waiting.set(id, { ok: end(ok), no: end(no) }); worker.postMessage({ id, text, voice, speed });
+    const id = ++n;
+    waiting.set(id, { ok, no }); if (waiting.size === 1) watch(); worker.postMessage({ id, text, voice, speed });
   });
 }
 if (typeof addEventListener === 'function') addEventListener('pagehide', () => localStorage.removeItem(GUARD));
