@@ -33,7 +33,7 @@ const PLACES = { none: 'nothing special', room: 'a room by day', night: 'night, 
 const YOUNG = /\b(1[0-7]|[1-9])[- ]?(years?[- ]old|y\/?o)\b|(^|\D)(1[0-7]|[1-9])\s?[歳才]|\b(high|middle|junior high|elementary|grade)[- ]school(er|ers| student| girl| boy)|\bschool ?(girl|boy)|\bteen(s|age\w*)?\b|\bunder-?age|\bpreteen|\bmy (little )?(son|daughter)\b|女子高生|男子高生|高校生|中学生|小学生|園児|未成年|幼い|子供|子ども|少女|少年|ロリ|ショタ|\b(child|children|kids?|minors?|loli\w*|shota\w*)\b|\b(is|was|am|are|i'm|she's|he's|turn(s|ed)|aged?|just|only|barely)\s+(1[0-7]\b(?!\s*(st|nd|rd|th|[ap]\.?m|:|minutes?|hours?|days?|weeks?|months?|years? (ago|later|together|since)))|(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\b)/i;
 /** True when a text says or hints that someone in it is under 18. */
 export const mayBeYoung = (t) => YOUNG.test(t);
-// Words that never go into a caption or to FLUX, whatever a model writes.
+// Words that never go into a caption or to an image model, whatever a model writes.
 const BLUNT = /\bsex|\bnud(e|ity)|naked|undress|unclothed|topless|shirtless|strip(s|ped|ping)?\b|lingerie|underwear|\bpanties|\bbra\b|breast|nipple|genital|erotic|orgasm|\bmoan|thrust|straddl|\bbare\b|mak(e|es|ing) love|made love|intercourse|arous|seduc|fondl|grop(e|ing)|\bin bed\b|suicid|self-harm|noose|hang(s|ed|ing)? (him|her|them|my|your)sel(f|ves)|cut(s|ting)? (his|her|their) (wrist|arm)|overdos|裸|セックス|性的|性交|エロ|喘|下着|胸を|自殺|首を吊/i;
 export const blunt = (t) => BLUNT.test(t);
 
@@ -76,7 +76,7 @@ export function readScene(text, art, young, tidy) {
   return { kind: 'scene', who, pose, hold, near, place, title: changed || blunt(get('CAPTION')) ? '' : tidy(get('CAPTION'), 44) };
 }
 /**
- * What FLUX is told: [the scene in one sentence, the whole request]. The model's own sentence is used only when it says that everyone is
+ * What an image model is told: [the scene in one sentence, the whole request]. The model's own sentence is used only when it says that everyone is
  * grown up, nothing hints otherwise and the sentence is decent. Otherwise the app writes one from the lists, where nobody kisses or hugs.
  */
 export function describe(text, plan, young, name) {

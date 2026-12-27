@@ -92,7 +92,7 @@ const things = (s) => { const a = shapesIn(s).filter((k) => !FACES.test(k)); if 
 export const askScene = S.askScene, mayBeYoung = S.mayBeYoung;
 export const readScene = (text, young) => S.readScene(text, things, young, tidy);
 export const sceneFromText = (text) => S.sceneFromText(text, things);
-/** The moment for FLUX: {scene, told, prompt}, or null when the model's lines can't be read. Then nothing is sent. */
+/** The moment for an image model: {scene, told, prompt}, or null when the model's lines can't be read. Then nothing is sent. */
 export function readFlux(text, young) {
   const scene = readScene(text, young); if (!scene) return null;
   const [told, prompt] = S.describe(text, scene, young, (k) => shapes[k][2].split(',')[0]); return { scene, told, prompt };
@@ -282,15 +282,15 @@ function frame(inside, H, say, flat) {
   return flat ? out.replace(/ class="(ink edge|ink|word title|word|line|far more|far)"/g, (_, c) => FLAT[c]) : out;
 }
 
-// ------------------------------------------------------------- pictures by FLUX
+// ------------------------------------------------------------- pictures by an image model
 const isPhoto = (s) => typeof s === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(s) && s.length < 2e6; // it can come from a backup file
 const captionOf = (p) => { const t = String(p.title || '').slice(0, 60); return t ? wrap(t, W - 40, 17, false) : []; };
 const sheetOf = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); return [c, g]; };
 const loadImage = async (src) => { const i = new Image(); i.src = src; await i.decode(); return i; };
-/** Takes the colors out of what FLUX drew, so it is black on white like the app's own pictures, and makes it small enough to keep. */
+/** Takes the colors out of what an image model drew, so it is black on white like the app's own pictures, and makes it small enough to keep. */
 export async function toSilhouette(b64, type) {
-  if (!/^image\/(png|jpeg|webp)$/.test(type) || !/^[A-Za-z0-9+/\s]+=*$/.test(b64)) throw new Error('FLUX sent something that is not a picture.');
-  let i; try { i = await loadImage(`data:${type};base64,${b64}`); } catch { throw new Error('FLUX sent something that is not a picture.'); }
+  if (!/^image\/(png|jpeg|webp)$/.test(type) || !/^[A-Za-z0-9+/\s]+=*$/.test(b64)) throw new Error('The image model sent something that is not a picture.');
+  let i; try { i = await loadImage(`data:${type};base64,${b64}`); } catch { throw new Error('The image model sent something that is not a picture.'); }
   const w = 960, h = 720, [c, g] = sheetOf(w, h), z = Math.max(w / i.naturalWidth, h / i.naturalHeight);
   g.drawImage(i, (w - i.naturalWidth * z) / 2, (h - i.naturalHeight * z) / 2, i.naturalWidth * z, i.naturalHeight * z);
   const px = g.getImageData(0, 0, w, h), d = px.data;

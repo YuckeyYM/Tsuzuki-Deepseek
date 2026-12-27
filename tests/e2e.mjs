@@ -158,7 +158,7 @@ const T = {
     await say(p, 'What is two plus two?'); const c = (await state(p)).chats[0]; assert.ok(!c.error, c.error); assert.match(c.model.id, /Q4_K_M/); assert.deepEqual(p.bad, []);
     console.log(`download: stopped, resumed, loaded and answered (${hits} pieces)`);
   },
-  async flux() { // a scene drawn by FLUX, which this script plays with a colored picture
+  async flux() { // a scene drawn by an image model, which this script plays with a colored picture
     const art = await b.newPage({ viewport: { width: 1024, height: 768 } }); await art.setContent('<body style="margin:0;background:#fdf6e8"><svg width="1024" height="768"><circle cx="700" cy="250" r="170" fill="#f3d9c0"/><path d="M430 768V420q-50-70 20-150 60-50 90 20l10 60 30 40v378zM590 768V430l20-70q0-90 70-90 90 20 60 130l20 368z" fill="#2a1020"/></svg>');
     const jpeg = (await art.screenshot({ type: 'jpeg' })).toString('base64'); await art.close();
     const p = await page(); const asked = [], drawn = []; let mode = 'ok', plan = 'WHO: man + woman\nPOSE: kiss\nHOLD: none\nNEAR: none\nPLACE: rain\nCAPTION: Their first kiss\nADULTS: yes\nDRAW: A man and a woman kiss under a street lamp in the rain';
@@ -178,25 +178,32 @@ const T = {
     const press = async (t) => { await p.click(`.acts button:text-is("${t}")`); await p.waitForFunction(() => document.querySelector('.composer .send').getAttribute('aria-label') === 'Send'); await p.waitForTimeout(200); };
     const last = async () => (await state(p)).chats[0].parts[0].messages.at(-1).picture;
     await press('Picture'); await p.waitForSelector('.pic svg');
-    await p.click('.acts button:text-is("Draw with FLUX")'); await p.waitForSelector('.sheet >> text=Black Forest Labs'); await shot(p, 'flux-ask'); assert.equal(drawn.length, 0, 'nothing goes out before the yes');
-    await p.click('.sheet button:text-is("Not now")'); assert.equal(drawn.length, 0); assert.equal((await state(p)).settings[0].flux || false, false);
-    await p.click('.acts button:text-is("Draw with FLUX")'); await p.click('.sheet .primary'); await p.waitForSelector('.pic image', { timeout: 15000 }); await p.waitForTimeout(300); await shot(p, 'flux');
-    assert.equal(drawn.length, 1); assert.equal(drawn[0].model, 'black-forest-labs/flux-3-image-klein'); assert.ok(!JSON.stringify(drawn).includes('SECRETNAME') && !JSON.stringify(drawn).includes('both 35'), 'the chat went to FLUX');
-    assert.equal((await last()).kind, 'flux'); assert.ok((await last()).img.length < 2e5); assert.match(await p.locator('.told summary').innerText(), /\$0\.008/); assert.ok(!/false|undefined/.test(await p.locator('.pic').innerText()));
+    const pick = async (t) => { await p.click('.acts button:text-is("Image model")'); await p.waitForSelector('.sheet >> text=Black Forest Labs'); await p.click(`.sheet button.row:has-text("${t}")`); await p.waitForFunction(() => document.querySelector('.composer .send').getAttribute('aria-label') === 'Send'); await p.waitForTimeout(250); };
+    await p.click('.acts button:text-is("Image model")'); await p.waitForSelector('.sheet >> text=Alibaba Cloud in Singapore'); await shot(p, 'models-ask'); assert.match(await p.locator('.sheet').innerText(), /\$0\.03[\s\S]*Krea in the United States[\s\S]*30 days[\s\S]*\$0\.008/);
+    await p.click('.sheet button:text-is("Done")'); assert.equal(drawn.length, 0, 'nothing goes out before a model is tapped');
+    await pick('Krea 2 Medium'); await p.waitForSelector('.pic image', { timeout: 15000 }); await shot(p, 'krea');
+    assert.equal(drawn.length, 1); assert.equal(drawn[0].model, 'krea/krea-2-medium'); assert.deepEqual(drawn[0].provider.only, ['krea']); assert.match(drawn[0].prompt, /kiss under a street lamp/); assert.ok(!JSON.stringify(drawn).includes('SECRETNAME') && !JSON.stringify(drawn).includes('both 35'), 'the chat went to the image model');
+    assert.equal((await last()).by, 'krea'); assert.match(await p.locator('.told summary').innerText(), /Drawn by Krea for \$0\.008/); assert.ok(!/false|undefined/.test(await p.locator('.pic').innerText()));
     const [f] = await Promise.all([p.waitForEvent('download'), p.click('text=Save picture')]); const png = fs.readFileSync(await f.path()); assert.equal(png.readUInt32BE(16), 1080); if (process.env.SHOTS) fs.writeFileSync(process.env.SHOTS + '/flux-saved.png', png);
-    // no grown-up check, no kiss
-    plan = plan.replace('ADULTS: yes', 'ADULTS: no'); await press('Draw again'); assert.equal(drawn.length, 2); assert.ok(!/kiss/i.test(drawn[1].prompt)); await press('Built-in picture'); assert.equal((await last()).pose, 'talk');
-    // FLUX refuses: the app's own picture stays, with the reason
-    mode = 'no'; await press('Draw with FLUX'); await p.waitForSelector('text=FLUX refused to draw this scene'); assert.equal((await last()).kind, 'scene'); await p.locator('.pic').scrollIntoViewIfNeeded(); await shot(p, 'flux-refused');
-    mode = 'none'; await press('Draw with FLUX'); await p.waitForSelector('text=OpenRouter says: “No endpoints found matching your data policy”'); await p.locator('.pic .why').scrollIntoViewIfNeeded(); await shot(p, 'flux-404');
-    const n = drawn.length; plan = 'Sorry.'; await press('Draw with FLUX'); await p.waitForSelector('text=nothing went to FLUX'); assert.equal(drawn.length, n);
+    await press('Draw again'); assert.equal(drawn[1].model, 'krea/krea-2-medium'); await pick('Qwen Image 3'); assert.equal(drawn[2].model, 'qwen/qwen-image-3'); assert.equal((await last()).by, 'qwen');
+    // a paid picture stays when another model refuses
+    mode = 'no'; await pick('FLUX 3 Image Klein'); await p.waitForSelector('text=FLUX refused to draw this scene. This is the earlier one.'); assert.equal((await last()).by, 'qwen');
+    // no grown-up check, no kiss, whichever model draws and also when it refuses
+    mode = 'ok'; plan = plan.replace('ADULTS: yes', 'ADULTS: no'); for (const t of ['Krea 2 Medium', 'Qwen Image 3', 'FLUX 3 Image Klein']) { await pick(t); assert.ok(!/kiss/i.test(drawn.at(-1).prompt)); }
+    await press('Built-in picture'); assert.equal((await last()).pose, 'talk'); mode = 'no'; await pick('Krea 2 Medium'); await p.waitForSelector('text=Krea refused'); assert.equal((await last()).pose, 'talk');
+    // the check passes and the model refuses: the app draws the kiss itself, and sends the scene once
+    plan = plan.replace('ADULTS: no', 'ADULTS: yes'); let was = drawn.length; await pick('FLUX 3 Image Klein'); await p.waitForSelector("text=FLUX refused to draw this scene. This is the app's own picture."); assert.equal(drawn.length, was + 1); assert.equal((await last()).kind, 'scene'); assert.equal((await last()).pose, 'kiss'); await p.locator('.pic').scrollIntoViewIfNeeded(); await shot(p, 'flux-refused');
+    was = JSON.stringify(await last()); plan = plan.replace('PLACE: rain', 'PLACE: night'); await pick('Qwen Image 3'); await p.waitForSelector('text=Qwen refused'); assert.equal(JSON.stringify(await last()), was, 'a kiss that is there stays');
+    mode = 'none'; await pick('FLUX 3 Image Klein'); await p.waitForSelector('text=OpenRouter says: “No endpoints found matching your data policy”'); await p.locator('.pic .why').scrollIntoViewIfNeeded(); await shot(p, 'flux-404');
+    const n = drawn.length; plan = 'Sorry.'; await pick('Krea 2 Medium'); await p.waitForSelector('text=nothing went to Krea'); assert.equal(drawn.length, n);
     mode = 'ok'; plan = 'WHO: woman\nPOSE: kneel\nHOLD: none\nNEAR: \ud83e\uded6 \ud83c\udf75\nPLACE: room\nCAPTION: Tea\nADULTS: yes'; await press('Draw again'); assert.equal(await p.locator('.why').count(), 0); await p.waitForTimeout(200); await shot(p, 'scene1');
-    await say(p, 'Thank you'); assert.ok(asked.every((q) => q.provider.zdr === true) && !JSON.stringify(asked.at(-1)).includes('base64'));
-    await p.click('[aria-label="Back to chats"]'); await p.click('[aria-label=Settings]'); await p.locator('[aria-label=flux]').scrollIntoViewIfNeeded(); await shot(p, 'flux-set'); assert.deepEqual(p.bad, []);
+    // a picture from 0.10 or 0.11 has no model's name with it and is FLUX's
+    await pick('FLUX 3 Image Klein'); await p.evaluate(() => new Promise((ok) => { const o = indexedDB.open('tsuzuki'); o.onsuccess = () => { const t = o.result.transaction('chats', 'readwrite'), s = t.objectStore('chats'), g = s.getAll(); g.onsuccess = () => { const c = g.result[0]; delete c.parts[0].messages.at(-1).picture.by; s.put(c, c.id); }; t.oncomplete = () => { o.result.close(); ok(); }; }; })); await p.reload(); await p.waitForSelector('.row'); await p.locator('.withbin button.row').click(); await p.waitForSelector('text=Drawn by FLUX');
+    await say(p, 'Thank you'); assert.ok(asked.every((q) => q.provider.zdr === true) && !JSON.stringify(asked.at(-1)).includes('base64')); assert.deepEqual(p.bad, []);
     // a phone chat has no such button
     const q = await page(); await q.click('.primary'); await importModel(q); await say(q, 'They kiss.', 90000); await q.click('.acts button:text-is("Picture")'); await q.waitForSelector('.pic svg', { timeout: 60000 });
-    assert.equal(await q.locator('button:text-is("Draw with FLUX")').count(), 0); assert.deepEqual(q.out, []);
-    console.log('flux: asks first, draws, saves, falls back with the reason, and is not there in a phone chat');
+    assert.equal(await q.locator('button:text-is("Image model")').count(), 0); assert.deepEqual(q.out, []);
+    console.log('flux: lists cost and company first, draws, saves, falls back with the reason, and is not there in a phone chat');
   },
   async guard() { // Safari closes the page while a model loads
     const p = await page(); await p.evaluate(() => localStorage.setItem('tsuzuki-loading', 'Big Model')); await p.reload();

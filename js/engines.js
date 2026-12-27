@@ -14,8 +14,12 @@ export const PHONE_MODELS = [
     note: 'Made for Japanese. Safari may close the app when it loads, so try this one last.' },
 ];
 export const TOO_BIG = 1.1e9;
-/** The image model that can draw a scene in place of the app. Price and policy as OpenRouter showed them on December 27, 2026. */
-export const FLUX = { id: 'black-forest-labs/flux-3-image-klein', maker: 'black-forest-labs' };
+/** The image models that can draw a scene in place of the app, each from the one company named here. Prices and policies as OpenRouter showed them on December 27, 2026. */
+export const PAINTERS = {
+  krea: { name: 'Krea', full: 'Krea 2 Medium', id: 'krea/krea-2-medium', maker: 'krea', size: { resolution: '1K' }, price: 0.03, who: 'Krea', keeps: 'Krea in the United States gets the description. OpenRouter lists it as keeping nothing and not training on it.', good: 'Made for illustrations.' },
+  qwen: { name: 'Qwen', full: 'Qwen Image 3', id: 'qwen/qwen-image-3', maker: 'alibaba', size: { resolution: '1K' }, price: 0.03, who: 'Alibaba Cloud', keeps: "Alibaba Cloud in Singapore gets the description. It keeps it for 30 days, but doesn't train on it.", good: '' },
+  flux: { name: 'FLUX', full: 'FLUX 3 Image Klein', id: 'black-forest-labs/flux-3-image-klein', maker: 'black-forest-labs', size: { resolution: '768', output_format: 'jpeg', response_format: 'b64_json' }, price: 0.008, who: 'Black Forest Labs', keeps: "Black Forest Labs in Germany gets the description. It keeps it, but doesn't train on it.", good: 'The cheapest.' },
+};
 
 const HF = 'https://huggingface.co';
 const OR = 'https://openrouter.ai/api/v1';
@@ -254,23 +258,25 @@ class CloudEngine {
     }
     return { text, finish, usage, speed: 0 };
   }
-  /** One picture by FLUX, for an OpenRouter chat only: {b64, type, cost}. Its maker keeps the request, so the app asks the person first. */
-  async image(chat, prompt, { signal } = {}) {
+  /** One picture by the image model that the person picked, for an OpenRouter chat only: {b64, type, cost}. Its safety settings stay as they come, and a refused scene is not sent again. */
+  async image(chat, prompt, by, { signal } = {}) {
+    if (!Object.hasOwn(PAINTERS, by)) throw new Error("I don't know this image model.");
+    const { name, id, maker, size } = PAINTERS[by];
     if (chat.kind !== 'cloud') throw new Error('A phone chat never goes to OpenRouter.');
     if (!this.key) throw new Error('Add your OpenRouter key in Settings first.');
     let r;
     try {
       r = await fetch(OR + '/images', { method: 'POST', signal, credentials: 'omit', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' },
-        // zero retention can't be asked for: the only company that offers this model keeps requests
-        body: JSON.stringify({ model: FLUX.id, prompt, resolution: '768', aspect_ratio: '4:3', output_format: 'jpeg', response_format: 'b64_json', provider: { only: [FLUX.maker], allow_fallbacks: false, data_collection: 'deny' } }) });
-    } catch (e) { if (e.name === 'AbortError') throw e; throw new Error("I couldn't reach FLUX. Check your internet connection."); }
+        // zero retention is not asked for: two of the three companies keep requests, and the app says so before it sends anything
+        body: JSON.stringify({ model: id, prompt, aspect_ratio: '4:3', ...size, provider: { only: [maker], allow_fallbacks: false, data_collection: 'deny' } }) });
+    } catch (e) { if (e.name === 'AbortError') throw e; throw new Error(`I couldn't reach ${name}. Check your internet connection.`); }
     const j = await r.json().catch(() => null), said = String(j?.error?.message || '') + JSON.stringify(j?.error?.metadata || '');
-    if (r.status !== 404 && j?.error?.code !== 404 && /moderat|safety(?! retention)|flagged|content policy|prohibited/i.test(said)) throw new Error('FLUX refused to draw this scene.');
+    if (r.status !== 404 && j?.error?.code !== 404 && /moderat|safety(?! retention)|flagged|content policy|prohibited|inspection|inappropriate|nsfw|sensitive content/i.test(said)) throw new Error(`${name} refused to draw this scene.`);
     const why = this.#plain(j?.error?.message, prompt), says = why ? ` OpenRouter says: “${why.replace(/[.…]+$/, "")}”.` : ` OpenRouter gave no reason (error ${j?.error?.code || r.status}).`;
-    if (r.status === 404 || j?.error?.code === 404) throw new Error("OpenRouter doesn't offer FLUX to your account right now." + says + ' On openrouter.ai, look in Settings, Privacy: zero data retention for “All other models” leaves FLUX out.');
+    if (r.status === 404 || j?.error?.code === 404) throw new Error(`OpenRouter doesn't offer ${name} to your account right now.` + says + ` On openrouter.ai, look in Settings, Privacy: zero data retention for “All other models” can leave ${name} out.`);
     if (r.status === 401 || r.status === 402 || r.status === 429) throw this.#explain(r.status, j && { error: { message: why } });
-    if (!r.ok || j?.error) throw new Error("FLUX didn't draw the picture." + says);
-    const d = j?.data?.[0]; if (!d?.b64_json) throw new Error('FLUX sent no picture. Try again in a minute.');
+    if (!r.ok || j?.error) throw new Error(`${name} didn't draw the picture.` + says);
+    const d = j?.data?.[0]; if (!d?.b64_json) throw new Error(`${name} sent no picture. Try again in a minute.`);
     return { b64: d.b64_json, type: d.media_type || 'image/jpeg', cost: +j.usage?.cost || 0 };
   }
   /** OpenRouter's own words, short, and never with a key or the scene in them. */

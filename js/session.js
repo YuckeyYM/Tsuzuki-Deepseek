@@ -2,7 +2,7 @@
 import * as C from './continuity.js';
 import * as M from './memory.js';
 import * as P from './picture.js';
-import { engineFor } from './engines.js';
+import { engineFor, PAINTERS } from './engines.js';
 
 const part = (chat) => chat.parts[chat.parts.length - 1];
 
@@ -59,9 +59,9 @@ export async function measure(chat) {
   return { tokens, ctx: e.ctx(), pressure: C.pressure(tokens, e.ctx()) };
 }
 
-/** Plans a silhouette picture for one answer: its most iconic moment with a person, or `steps`. The chat's own model does it, so a phone chat stays on the phone. With `flux` it also has FLUX draw it. */
-export async function planPicture(chat, m, opts, { signal, status = () => {}, steps = false, flux = false } = {}) {
-  if (flux && chat.kind !== 'cloud') throw new Error('A phone chat never goes to OpenRouter.');
+/** Plans a silhouette picture for one answer: its most iconic moment with a person, or `steps`. The chat's own model does it, so a phone chat stays on the phone. With `by` an image model on OpenRouter draws it; if that fails, the error carries the same moment as the app's own `scene`. */
+export async function planPicture(chat, m, opts, { signal, status = () => {}, steps = false, by = '' } = {}) {
+  if (by && chat.kind !== 'cloud') throw new Error('A phone chat never goes to OpenRouter.');
   await P.load();
   const before = (l) => l.slice(0, l.indexOf(m) + 1);
   const e = engineFor(chat), cloudy = chat.kind === 'cloud', all = chat.parts.flatMap((p) => p.messages);
@@ -73,19 +73,20 @@ export async function planPicture(chat, m, opts, { signal, status = () => {}, st
   let text = m.content;
   const room = cloudy ? 3000 : Math.floor(e.ctx() * 0.45);
   while ((await e.count(text)) > room) text = text.slice(0, Math.floor(text.length * 0.8)); // the start says what it is about
-  const messages = steps ? P.askFor(question, text, !cloudy) : P.askScene(question, text, chat.system, flux);
+  const messages = steps ? P.askFor(question, text, !cloudy) : P.askScene(question, text, chat.system, !!by);
   let plan = null;
   for (let go = 0; go < 2 && !plan; go++) { // models that think first need the room
     const r = await e.chat(chat, { messages, maxTokens: cloudy ? 3000 : 160, temperature: go || m.picture ? 0.8 : 0.3, signal });
     const said = r.text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '');
-    plan = steps ? P.readPlan(said, !cloudy) : flux ? P.readFlux(said, young) : P.readScene(said, young);
+    plan = steps ? P.readPlan(said, !cloudy) : by ? P.readFlux(said, young) : P.readScene(said, young);
     if (!cloudy) { plan = P.onlyFrom(plan, m.content); break; }
   }
-  if (flux) {
-    if (!plan) throw new Error("The chat's model wrote no scene that I can read, so nothing went to FLUX. Try again.");
-    signal?.throwIfAborted(); status('FLUX is drawing…');
-    const got = await e.image(chat, plan.prompt, { signal });
-    return { kind: 'flux', img: await P.toSilhouette(got.b64, got.type), title: plan.scene.title, told: plan.told, cost: got.cost };
+  if (by) {
+    const name = PAINTERS[by].name;
+    if (!plan) throw new Error(`The chat's model wrote no scene that I can read, so nothing went to ${name}. Try again.`);
+    signal?.throwIfAborted(); status(`${name} is drawing…`);
+    let got; try { got = await e.image(chat, plan.prompt, by, { signal }); } catch (x) { x.scene = plan.scene; throw x; }
+    return { kind: 'flux', by, img: await P.toSilhouette(got.b64, got.type), title: plan.scene.title, told: plan.told, cost: got.cost };
   }
   if (!plan && !steps) plan = P.sceneFromText(m.content);
   if (!plan && !cloudy) plan = P.planFromText(m.content);
