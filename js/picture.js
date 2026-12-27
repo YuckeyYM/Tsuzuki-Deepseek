@@ -1,15 +1,17 @@
-// A simple black silhouette picture that explains one answer.
-// The chat's own model only plans it: a kind of picture, and a few lines with emoji and short labels.
+// A simple black silhouette picture for one answer: one iconic scene with a person (js/scene.js), or the answer as steps.
+// The chat's own model only plans it: a few lines with a pose, or with emoji and short labels.
 // The shapes come with the app (vendor/silhouettes), so nothing a model writes is ever drawn or run as code,
 // a phone chat stays on the phone, and it works with no internet.
 import { languageOf } from './continuity.js';
+import * as S from './scene.js';
 
 export const KINDS = ['steps', 'cycle', 'compare', 'parts'];
 const MAX = 6; // things in one picture
 
 let shapes = null;
 /** The silhouettes: key -> [outline, inner lines or 0, English words, Japanese words]. */
-export async function load(from) {
+export async function load(from, folks) {
+  await S.load(folks);
   if (from) return (shapes = from);
   if (shapes) return shapes;
   const r = await fetch(new URL('../vendor/silhouettes/shapes.json', import.meta.url));
@@ -17,7 +19,7 @@ export async function load(from) {
   return (shapes = await r.json());
 }
 
-export const ready = () => !!shapes;
+export const ready = () => !!shapes && S.ready();
 
 // ---------------------------------------------------------- from emoji to a shape
 const EMOJI = /(?:\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)(?:\u200D\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)*/gu;
@@ -81,6 +83,15 @@ ${ja ? '🌧️ | 雨がふる\n🌱 | 芽が出る\n🌳 | 木が育つ' : '�
   return [{ role: 'system', content: small ? short : rules },
     { role: 'user', content: small ? answer : `${question ? `Question:\n${question.slice(0, 600)}\n\n` : ''}Answer:\n${answer}` }];
 }
+
+// ------------------------------------------------------------------- one scene
+const FACES = /^(1f6[0-4][0-9a-f]|1f49[1-f]|1f9[1-2][0-9a-f]|1f97[0-6]|1f44[0-9a-f]|1f45[0-3]|1f46[4-9a-f]|1f47[0-9]|1f48[1-7bf]|1f9[bd-f][0-9a-f]|1fa[7-9e-f][0-9a-f]|1fac[0-5]|1f346|1f351|1f4a[4-8]|2764|2728|1f31[1-e])/; // no faces, people, hearts or hands beside the person
+const NAMED = [[/tea ?(set|pot|cup)|お茶|急須/i, '1fad6'], [/bottle|瓶|ボトル/i, '1f37e'], [/\bcup|\bmug|coffee|コーヒー|カップ/i, '2615'], [/\bbook|本/i, '1f4d6'], [/\bletter|手紙/i, '1f4dc'], [/\bring\b|指輪/i, '1f48d'], [/flower|花/i, '1f490']];
+/** The things in a text: its emoji, or else what its words name. */
+const things = (s) => { const a = shapesIn(s).filter((k) => !FACES.test(k)); if (a.length) return a; const k = NAMED.filter(([r]) => r.test(s)).map(([, k]) => k), w = k.length ? null : shapeFor(s.replace(EMOJI, ' '), true); return [...k, ...(w && !FACES.test(w) ? [w] : [])].filter((x) => Object.hasOwn(shapes, x)).slice(0, 3); };
+export const askScene = S.askScene, mayBeYoung = S.mayBeYoung;
+export const readScene = (text, young) => S.readScene(text, things, young, tidy);
+export const sceneFromText = (text, young) => S.sceneFromText(text, young, things);
 
 // --------------------------------------------------------------- reading the plan
 const tidy = (s, n) => {
@@ -170,6 +181,8 @@ function shape(key, x, y, size, ids) {
   return `<g ${at}><mask id="${id}" maskUnits="userSpaceOnUse" x="-2" y="-2" width="36" height="36">${outline.split(/(?=M)/).map((d) => `<path fill="#fff" d="${d}"/>`).join('')}` +
     `${lines.split('~').map((p) => `<path fill="#000"${p[0] === '!' ? ' fill-rule="evenodd"' : ''} d="${p.replace('!', '')}"/>`).join('')}<path fill="none" stroke="#fff" stroke-width="4.4" d="${outline}"/></mask><g mask="url(#${id})">${solid('ink')}</g></g>`;
 }
+/** One thing of a scene, with a thin edge of paper that keeps it apart from the person behind it. */
+const thing = (ids) => (k, x, y, size) => `<path class="ink edge" transform="translate(${r1(x)} ${r1(y)}) scale(${r1(size / 32 * 100) / 100})" d="${shapes[k][0]}"/>` + shape(k, x, y, size, ids);
 /** One, two or three silhouettes as one little scene, centered on cx, cy. */
 function scene(art, cx, cy, size, ids) {
   const at = (k, dx, dy, s) => shape(k, cx + dx * size - s * size / 2, cy + dy * size - s * size / 2, s * size, ids);
@@ -233,11 +246,16 @@ const LAY = {
   },
 };
 const INK = '#1d2024', type = (w) => ` fill="${INK}" font-weight="${w}" font-family="${esc(FONT)}"`;
-const FLAT = { ink: ` fill="${INK}"`, word: type(500), 'word title': type(700), line: ` fill="none" stroke="${INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"` };
+const FLAT = { ink: ` fill="${INK}"`, word: type(500), 'word title': type(700), line: ` fill="none" stroke="${INK}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"`, far: ' fill="#e3e4e2"', 'far more': ' fill="#c9ccca"', 'ink edge': ` fill="${INK}" stroke="#fff" stroke-width="5" stroke-linejoin="round" paint-order="stroke" vector-effect="non-scaling-stroke"` };
 const okPlan = (p) => p && KINDS.includes(p.kind) && Array.isArray(p.items) && p.items.length > 1 && (p.kind !== 'compare' || p.sides?.length === 2);
 
 /** The picture as SVG text. `flat` writes the colors in, for a picture file; without it the app's own colors are used. */
 export function draw(plan, flat) {
+  if (plan?.kind === 'scene') {
+    const ids = { n: ++count, i: 0 }, got = S.drawScene(plan, thing(ids), (k) => Object.hasOwn(shapes, k)); if (!got) return '';
+    const title = String(plan.title || '').slice(0, 60), l = title ? wrap(title, W - 40, 17, false) : [];
+    return frame(got[0] + words(l, W / 2, got[1] + 22, 17), Math.ceil(got[1] + 14 + l.length * 22), title || 'A silhouette', flat);
+  }
   if (!okPlan(plan)) return '';
   // A plan can come from a backup file, so it is checked again: only shapes that the app has, and plain text.
   const items = plan.items.slice(0, 8).map((x) => ({ side: x.side === 1 ? 1 : 0, label: String(x.label || '').slice(0, 60), art: (Array.isArray(x.art) ? x.art : []).filter((k) => typeof k === 'string' && Object.hasOwn(shapes, k)).slice(0, 3) })).filter((x) => x.art.length);
@@ -247,9 +265,12 @@ export function draw(plan, flat) {
   if (title) { const l = wrap(title, W - 48, 20, true); head = words(l, W / 2, y + 16, 20, 'middle', 'word title'); y += l.length * 25.6 + 20; }
   const [body, end] = LAY[plan.kind](items, y, ids, false, sides), H = Math.ceil(end + 24);
   const say = [title, ...items.map((x) => (plan.kind === 'compare' ? sides[x.side] + ': ' : '') + x.label)].filter(Boolean).join('. ');
+  return frame(head + body, H, say, flat);
+}
+function frame(inside, H, say, flat) {
   const look = flat ? `<rect width="${W}" height="${H}" fill="#fff"/>` : '';
-  const out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"${flat ? ` width="${W * flat}" height="${H * flat}"` : ''} role="img" aria-label="${esc(say)}">${look}${head}${body}</svg>`;
-  return flat ? out.replace(/ class="(ink|word title|word|line)"/g, (_, c) => FLAT[c]) : out;
+  const out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}"${flat ? ` width="${W * flat}" height="${H * flat}"` : ''} role="img" aria-label="${esc(say)}">${look}${inside}</svg>`;
+  return flat ? out.replace(/ class="(ink edge|ink|word title|word|line|far more|far)"/g, (_, c) => FLAT[c]) : out;
 }
 
 /** The picture as a PNG file, black on white. */

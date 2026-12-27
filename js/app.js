@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.8'; // on every screen. 0.8 goes with tsuzuki-8 in sw.js: raise both together
+const VERSION = '0.9'; // on every screen. 0.9 goes with tsuzuki-9 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -302,7 +302,8 @@ VIEWS.chat = () => {
       const s = P.draw(m.picture);
       box.replaceChildren(s ? h('div', { html: s }) : h('p.sub', {}, "This picture can't be shown."), h('div.acts', {},
         s && act('Save picture', () => savePicture(m.picture)),
-        !jobs.has(c.id) && act('Draw again', () => { makePicture(c, m); full(true); }),
+        !jobs.has(c.id) && act('Draw again', () => { makePicture(c, m, m.picture.kind !== 'scene'); full(true); }),
+        !jobs.has(c.id) && act(m.picture.kind === 'scene' ? 'As steps' : 'As a scene', () => { makePicture(c, m, m.picture.kind === 'scene'); full(true); }),
         act('Remove', () => { m.picture = null; saveChat(c); full(); })));
     };
     if (P.ready()) fill(); else P.load().then(() => { fill(); if (nearEnd) log.scrollTop = log.scrollHeight; }, fail);
@@ -428,7 +429,7 @@ function answer(c) {
 }
 // ---------------------------------------------------------------- pictures
 let drawn = null; // the answer that just got its picture, to bring it into view
-function makePicture(c, m) {
+function makePicture(c, m, steps = false) {
   if (jobs.has(c.id)) return;
   if (!c.model) return models(c.kind, c);
   if (c.kind === 'cloud' && !set.key) { go('settings'); toast('Add your OpenRouter key first.'); return; }
@@ -437,7 +438,7 @@ function makePicture(c, m) {
     try {
       job.ac.signal.throwIfAborted();
       if (c.kind === 'phone' && !phone.isReady(c, opts(c))) localStorage.setItem(GUARD, c.model.name);
-      const plan = await planPicture(c, m, opts(c), { signal: job.ac.signal, status: (t) => { if (/^Planning/.test(t)) localStorage.removeItem(GUARD); job.status = t; paint(c.id); } });
+      const plan = await planPicture(c, m, opts(c), { steps, signal: job.ac.signal, status: (t) => { if (/^Planning/.test(t)) localStorage.removeItem(GUARD); job.status = t; paint(c.id); } });
       m.picture = plan; drawn = m.id; await saveChat(c);
     } catch (e) { fail(e); } finally { localStorage.removeItem(GUARD); jobs.delete(c.id); paint(c.id, true); }
   });
@@ -717,7 +718,7 @@ VIEWS.settings = () => {
       lab('Your chats'), group(
         row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
         row({ title: 'Bring back a backup', onclick: restore }), lockRow),
-      h('p.sub', {}, 'Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3). The silhouettes are made from Fluent Emoji by Microsoft (MIT).')));
+      h('p.sub', {}, 'Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3). The things in pictures are made from Fluent Emoji by Microsoft (MIT), the people from MakeHuman (CC0).')));
 };
 
 function voiceSettings(flip) {
