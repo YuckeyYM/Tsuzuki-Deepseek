@@ -91,7 +91,12 @@ const NAMED = [[/tea ?(set|pot|cup)|お茶|急須/i, '1fad6'], [/bottle|瓶|ボ�
 const things = (s) => { const a = shapesIn(s).filter((k) => !FACES.test(k)); if (a.length) return a; const k = NAMED.filter(([r]) => r.test(s)).map(([, k]) => k), w = k.length ? null : shapeFor(s.replace(EMOJI, ' '), true); return [...k, ...(w && !FACES.test(w) ? [w] : [])].filter((x) => Object.hasOwn(shapes, x)).slice(0, 3); };
 export const askScene = S.askScene, mayBeYoung = S.mayBeYoung;
 export const readScene = (text, young) => S.readScene(text, things, young, tidy);
-export const sceneFromText = (text, young) => S.sceneFromText(text, young, things);
+export const sceneFromText = (text) => S.sceneFromText(text, things);
+/** The moment for FLUX: {scene, told, prompt}, or null when the model's lines can't be read. Then nothing is sent. */
+export function readFlux(text, young) {
+  const scene = readScene(text, young); if (!scene) return null;
+  const [told, prompt] = S.describe(text, scene, young, (k) => shapes[k][2].split(',')[0]); return { scene, told, prompt };
+}
 
 // --------------------------------------------------------------- reading the plan
 const tidy = (s, n) => {
@@ -256,6 +261,10 @@ export function draw(plan, flat) {
     const title = String(plan.title || '').slice(0, 60), l = title ? wrap(title, W - 40, 17, false) : [];
     return frame(got[0] + words(l, W / 2, got[1] + 22, 17), Math.ceil(got[1] + 14 + l.length * 22), title || 'A silhouette', flat);
   }
+  if (plan?.kind === 'flux') {
+    if (!isPhoto(plan.img)) return '';
+    const l = captionOf(plan); return frame(`<image x="0" y="0" width="${W}" height="270" href="${plan.img}"/>` + words(l, W / 2, 292, 17), 270 + (l.length ? 14 + l.length * 22 : 0), String(plan.title || '').slice(0, 60) || 'A silhouette', flat);
+  }
   if (!okPlan(plan)) return '';
   // A plan can come from a backup file, so it is checked again: only shapes that the app has, and plain text.
   const items = plan.items.slice(0, 8).map((x) => ({ side: x.side === 1 ? 1 : 0, label: String(x.label || '').slice(0, 60), art: (Array.isArray(x.art) ? x.art : []).filter((k) => typeof k === 'string' && Object.hasOwn(shapes, k)).slice(0, 3) })).filter((x) => x.art.length);
@@ -273,12 +282,34 @@ function frame(inside, H, say, flat) {
   return flat ? out.replace(/ class="(ink edge|ink|word title|word|line|far more|far)"/g, (_, c) => FLAT[c]) : out;
 }
 
+// ------------------------------------------------------------- pictures by FLUX
+const isPhoto = (s) => typeof s === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(s) && s.length < 2e6; // it can come from a backup file
+const captionOf = (p) => { const t = String(p.title || '').slice(0, 60); return t ? wrap(t, W - 40, 17, false) : []; };
+const sheetOf = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); return [c, g]; };
+const loadImage = async (src) => { const i = new Image(); i.src = src; await i.decode(); return i; };
+/** Takes the colors out of what FLUX drew, so it is black on white like the app's own pictures, and makes it small enough to keep. */
+export async function toSilhouette(b64, type) {
+  if (!/^image\/(png|jpeg|webp)$/.test(type) || !/^[A-Za-z0-9+/\s]+=*$/.test(b64)) throw new Error('FLUX sent something that is not a picture.');
+  let i; try { i = await loadImage(`data:${type};base64,${b64}`); } catch { throw new Error('FLUX sent something that is not a picture.'); }
+  const w = 960, h = 720, [c, g] = sheetOf(w, h), z = Math.max(w / i.naturalWidth, h / i.naturalHeight);
+  g.drawImage(i, (w - i.naturalWidth * z) / 2, (h - i.naturalHeight * z) / 2, i.naturalWidth * z, i.naturalHeight * z);
+  const px = g.getImageData(0, 0, w, h), d = px.data;
+  for (let k = 0; k < d.length; k += 4) { const l = 0.3 * d[k] + 0.59 * d[k + 1] + 0.11 * d[k + 2], t = Math.max(0, Math.min(1, (l - 70) / 165)); d[k] = 29 + 226 * t; d[k + 1] = 32 + 223 * t; d[k + 2] = 36 + 219 * t; }
+  g.putImageData(px, 0, 0); return c.toDataURL('image/jpeg', 0.85);
+}
+/** Drawn piece by piece, because Safari can leave out a photo that sits inside a drawing. */
+async function fluxFile(plan) {
+  if (!isPhoto(plan.img)) throw new Error("This picture can't be saved.");
+  const i = await loadImage(plan.img), l = captionOf(plan), [c, g] = sheetOf(W * 3, (270 + (l.length ? 14 + l.length * 22 : 0)) * 3);
+  g.drawImage(i, 0, 0, W * 3, 810); g.fillStyle = INK; g.textAlign = 'center'; g.font = `500 51px ${FONT}`; l.forEach((t, k) => g.fillText(t, W * 1.5, (292 + k * 17 * 1.28) * 3));
+  return c;
+}
+
 /** The picture as a PNG file, black on white. */
 export async function toFile(plan) {
-  const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(draw(plan, 3));
-  await img.decode();
-  const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
-  c.getContext('2d').drawImage(img, 0, 0);
+  let c;
+  if (plan.kind === 'flux') c = await fluxFile(plan);
+  else { const img = await loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(draw(plan, 3))); c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0); }
   const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
   if (!blob) throw new Error("I couldn't make the picture file.");
   const name = (plan.title || 'picture').replace(/[\\/:*?"<>|.\s]+/g, ' ').trim().slice(0, 40) || 'picture';

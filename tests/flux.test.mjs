@@ -1,0 +1,17 @@
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { cloud, FLUX } from '../js/engines.js';
+const chat = { kind: 'cloud', model: { id: 'maker/model-a' } }; let sent = [], answer;
+globalThis.fetch = async (url, o) => { sent.push([url, JSON.parse(o.body)]); return answer; };
+const res = (status, j) => ({ ok: status < 300, status, json: async () => j }); cloud.key = 'sk-or-test';
+
+test('asks for one small picture from the one company that was named, and never for a phone chat', async () => {
+  sent = []; answer = res(200, { data: [{ b64_json: 'AAAA', media_type: 'image/jpeg' }], usage: { cost: 0.008 } });
+  assert.deepEqual(await cloud.image(chat, 'a scene'), { b64: 'AAAA', type: 'image/jpeg', cost: 0.008 });
+  const [url, b] = sent[0]; assert.equal(url, 'https://openrouter.ai/api/v1/images'); assert.equal(b.model, FLUX.id); assert.equal(b.resolution, '768'); assert.equal(b.prompt, 'a scene');
+  assert.deepEqual(b.provider, { only: ['black-forest-labs'], allow_fallbacks: false, data_collection: 'deny' });
+  sent = []; await assert.rejects(cloud.image({ kind: 'phone' }, 'x'), /never goes to OpenRouter/); assert.equal(sent.length, 0);
+});
+test('says plainly why there is no picture', async () => {
+  for (const [r, re] of [[res(400, { error: { message: 'Request Moderated' } }), /refused/], [res(200, { error: { message: 'Content flagged by safety system' } }), /refused/], [res(404, { error: { message: 'No endpoint found' } }), /privacy settings/], [res(402, { error: { message: 'x' } }), /credit/],
+    [res(401, null), /accept your key/], [res(429, {}), /busy/], [res(502, {}), /didn't finish/], [res(200, { data: [] }), /no picture/], [res(200, null), /no picture/]]) { answer = r; await assert.rejects(cloud.image(chat, 'x'), re); }
+});

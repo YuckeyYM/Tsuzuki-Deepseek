@@ -14,6 +14,8 @@ export const PHONE_MODELS = [
     note: 'Made for Japanese. Safari may close the app when it loads, so try this one last.' },
 ];
 export const TOO_BIG = 1.1e9;
+/** The image model that can draw a scene in place of the app. Price and policy as OpenRouter showed them on December 27, 2026. */
+export const FLUX = { id: 'black-forest-labs/flux-3-image-klein', maker: 'black-forest-labs' };
 
 const HF = 'https://huggingface.co';
 const OR = 'https://openrouter.ai/api/v1';
@@ -251,6 +253,23 @@ class CloudEngine {
       if (done) break;
     }
     return { text, finish, usage, speed: 0 };
+  }
+  /** One picture by FLUX, for an OpenRouter chat only: {b64, type, cost}. Its maker keeps the request, so the app asks the person first. */
+  async image(chat, prompt, { signal } = {}) {
+    if (chat.kind !== 'cloud') throw new Error('A phone chat never goes to OpenRouter.');
+    if (!this.key) throw new Error('Add your OpenRouter key in Settings first.');
+    let r;
+    try {
+      r = await fetch(OR + '/images', { method: 'POST', signal, credentials: 'omit', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' },
+        // zero retention can't be asked for: the only company that offers this model keeps requests
+        body: JSON.stringify({ model: FLUX.id, prompt, resolution: '768', aspect_ratio: '4:3', output_format: 'jpeg', response_format: 'b64_json', provider: { only: [FLUX.maker], allow_fallbacks: false, data_collection: 'deny' } }) });
+    } catch (e) { if (e.name === 'AbortError') throw e; throw new Error("I couldn't reach FLUX. Check your internet connection."); }
+    const j = await r.json().catch(() => null), said = String(j?.error?.message || '') + JSON.stringify(j?.error?.metadata || '');
+    if (/moderat|safety|flagged|content policy|prohibited/i.test(said)) throw new Error('FLUX refused to draw this scene.');
+    if (r.status === 404) throw new Error("OpenRouter doesn't offer FLUX to your account right now. Your privacy settings on openrouter.ai may leave out companies that keep requests.");
+    if (!r.ok || j?.error) throw r.ok || r.status >= 500 ? new Error(`FLUX didn't finish the picture. Try again in a minute.`) : this.#explain(r.status, j);
+    const d = j?.data?.[0]; if (!d?.b64_json) throw new Error('FLUX sent no picture. Try again in a minute.');
+    return { b64: d.b64_json, type: d.media_type || 'image/jpeg', cost: +j.usage?.cost || 0 };
   }
   #explain(status, j) {
     const m = String(j?.error?.message || '').slice(0, 200);

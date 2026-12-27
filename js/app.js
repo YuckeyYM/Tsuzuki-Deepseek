@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.9'; // on every screen. 0.9 goes with tsuzuki-9 in sw.js: raise both together
+const VERSION = '0.10'; // on every screen. 0.10 goes with tsuzuki-10 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -47,7 +47,7 @@ const fail = (e) => { if (e?.name !== 'AbortError') toast(e?.message || String(e
 
 // ------------------------------------------------------------------- state
 const DEFAULTS = { key: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true,
-  speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false, tts: '', ttsEn: '', ttsJa: '', lock: false, lockKey: '', lockUser: '' };
+  speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false, tts: '', ttsEn: '', ttsJa: '', lock: false, lockKey: '', lockUser: '', flux: false };
 let set = { ...DEFAULTS }, chats = [], prompts = [], view = { name: 'home' };
 const jobs = new Map();       // chat id -> { status, text, ac }
 let queue = Promise.resolve(); // one model call at a time, over all chats
@@ -299,12 +299,15 @@ VIEWS.chat = () => {
   const pictureBox = (m) => {
     const box = h('figure.pic', { id: 'pic-' + m.id });
     const fill = () => {
-      const s = P.draw(m.picture);
-      box.replaceChildren(s ? h('div', { html: s }) : h('p.sub', {}, "This picture can't be shown."), h('div.acts', {},
+      const s = P.draw(m.picture), how = ['scene', 'flux'].includes(m.picture.kind) ? m.picture.kind : 'steps';
+      box.replaceChildren(...[s ? h('div', { html: s }) : h('p.sub', {}, "This picture can't be shown."), h('div.acts', {},
         s && act('Save picture', () => savePicture(m.picture)),
-        !jobs.has(c.id) && act('Draw again', () => { makePicture(c, m, m.picture.kind !== 'scene'); full(true); }),
-        !jobs.has(c.id) && act(m.picture.kind === 'scene' ? 'As steps' : 'As a scene', () => { makePicture(c, m, m.picture.kind === 'scene'); full(true); }),
-        act('Remove', () => { m.picture = null; saveChat(c); full(); })));
+        !jobs.has(c.id) && act('Draw again', () => { makePicture(c, m, how); full(true); }),
+        !jobs.has(c.id) && act(how === 'scene' ? 'As steps' : how === 'flux' ? 'Built-in picture' : 'As a scene', () => { makePicture(c, m, how === 'scene' ? 'steps' : 'scene'); full(true); }),
+        !jobs.has(c.id) && c.kind === 'cloud' && how === 'scene' && act('Draw with FLUX', () => askFlux(() => { makePicture(c, m, 'flux'); full(true); })),
+        act('Remove', () => { m.picture = null; notDrawn.delete(m.id); saveChat(c); full(); })),
+        notDrawn.has(m.id) && h('p.sub.why', { role: 'status' }, `${notDrawn.get(m.id)} ${how === 'flux' ? 'This is the earlier one. Tap Built-in picture to have the app draw it.' : "This is the app's own picture."}`),
+        how === 'flux' && h('details.told', {}, h('summary', {}, `Drawn by FLUX${m.picture.cost > 0 ? ` for $${(+m.picture.cost).toFixed(3)}` : ''}`), h('p.sub', {}, `What Black Forest Labs got: ${String(m.picture.told || '').slice(0, 600)}`))].filter(Boolean));
     };
     if (P.ready()) fill(); else P.load().then(() => { fill(); if (nearEnd) log.scrollTop = log.scrollHeight; }, fail);
     return box;
@@ -429,7 +432,19 @@ function answer(c) {
 }
 // ---------------------------------------------------------------- pictures
 let drawn = null; // the answer that just got its picture, to bring it into view
-function makePicture(c, m, steps = false) {
+const notDrawn = new Map(); // message id -> why FLUX drew nothing
+/** Says what FLUX costs and who gets the scene, the first time and until it is turned off in Settings. */
+function askFlux(go) {
+  if (set.flux) return go();
+  sheet('Draw with FLUX', h('div.stack', {},
+    h('p', {}, "FLUX 3 Image Klein is an image model on OpenRouter. Your chat's model describes the moment in one sentence, and FLUX draws it as a black silhouette."),
+    group(row({ title: 'Cost', sub: 'About $0.008 a picture from your OpenRouter credit, plus a short message to your chat\'s model.' }),
+      row({ title: 'Where the description goes', sub: `To Black Forest Labs in Germany, through OpenRouter. They keep it, but don't train on it. ${set.zdr ? '“Only companies that keep nothing” can\'t cover these pictures. ' : ''}Your chat itself isn't sent to them.` }),
+      row({ title: 'What it draws', sub: 'Everyone is dressed, and it goes as far as a kiss or a hug between adults. FLUX may still refuse a scene.' })),
+    h('button.primary', { onclick: () => { set.flux = true; saveSet(); closeSheet(); go(); } }, 'Draw with FLUX'), h('button.quiet', { onclick: closeSheet }, 'Not now'),
+    h('p.sub', {}, "I won't ask again. You can turn FLUX off in Settings.")));
+}
+function makePicture(c, m, how = 'scene') {
   if (jobs.has(c.id)) return;
   if (!c.model) return models(c.kind, c);
   if (c.kind === 'cloud' && !set.key) { go('settings'); toast('Add your OpenRouter key first.'); return; }
@@ -438,9 +453,9 @@ function makePicture(c, m, steps = false) {
     try {
       job.ac.signal.throwIfAborted();
       if (c.kind === 'phone' && !phone.isReady(c, opts(c))) localStorage.setItem(GUARD, c.model.name);
-      const plan = await planPicture(c, m, opts(c), { steps, signal: job.ac.signal, status: (t) => { if (/^Planning/.test(t)) localStorage.removeItem(GUARD); job.status = t; paint(c.id); } });
-      m.picture = plan; drawn = m.id; await saveChat(c);
-    } catch (e) { fail(e); } finally { localStorage.removeItem(GUARD); jobs.delete(c.id); paint(c.id, true); }
+      const plan = await planPicture(c, m, opts(c), { steps: how === 'steps', flux: how === 'flux', signal: job.ac.signal, status: (t) => { if (/^Planning/.test(t)) localStorage.removeItem(GUARD); job.status = t; paint(c.id); } });
+      m.picture = plan; drawn = m.id; notDrawn.delete(m.id); await saveChat(c);
+    } catch (e) { if (how === 'flux' && m.picture && e.name !== 'AbortError') notDrawn.set(m.id, e.message); else fail(e); } finally { localStorage.removeItem(GUARD); jobs.delete(c.id); paint(c.id, true); }
   });
 }
 async function savePicture(plan) {
@@ -709,7 +724,8 @@ VIEWS.settings = () => {
         h('button.quiet', { onclick: () => navigator.clipboard.readText().then((s) => { key.value = s.trim(); saveKey(); }, () => toast('Safari did not allow pasting.')) }, 'Paste my key'),
         h('button.primary', { onclick: saveKey }, 'Save and check'), note),
         row({ title: 'Only companies that keep nothing', sub: 'Uses zero data retention. Some models are not offered this way.', right: flip('zdr', () => { cloud.zdr = set.zdr; }) }),
-        row({ title: 'Sum up after', sub: 'Every message resends the chat, so a smaller number costs less.', right: pick('cloudCtx', [8192, 16384, 32768, 65536, 131072], (v) => Math.round(v / 1000) + 'k tokens') })),
+        row({ title: 'Sum up after', sub: 'Every message resends the chat, so a smaller number costs less.', right: pick('cloudCtx', [8192, 16384, 32768, 65536, 131072], (v) => Math.round(v / 1000) + 'k tokens') }),
+        set.flux && row({ title: 'Draw with FLUX', sub: 'About $0.008 a picture. Black Forest Labs gets the description of the scene and keeps it. Turn it off, and the app asks you again first.', right: flip('flux') })),
       lab('On this phone'), group(
         row({ title: 'Models', sub: 'Download or delete', onclick: () => models('phone') }),
         row({ title: 'Memory for each chat', sub: 'More memory means fewer summaries. If the app closes by itself, make it smaller.', right: pick('phoneCtx', [2048, 4096, 8192], (v) => Math.round(v / 1000) + 'k tokens') }),

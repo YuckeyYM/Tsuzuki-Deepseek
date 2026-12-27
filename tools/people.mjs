@@ -107,11 +107,11 @@ const POSES = {
   umbrella: [2, 2, [34, 148, 8, -6], [-22, 4, 8], [26, 12, 2, 98], [-14, -40, 2, 52]],
   bow: [48, 58, [8, 14, 4], [4, 10, 4], [0, -2], [-3, -5]],
   think: [4, 16, [28, 152, 8, -8], [30, 84, 4, -50], [4, -1], [-7, -8]],
-  crouch: [34, 24, [52, 66, 8], [30, 60, 8], [112, -22, 6, 88], [70, -62, 4, 40]],
-  kneel: [10, 24, [34, 74, 8, -4], [24, 70, 8, -8], [84, -92, 5, -84], [80, -94, 5, -84], { floor: 1 }],
+  crouch: [34, 24, [52, 66, 8], [30, 60, 8], [97, -10, 6, 88], [68, -68, 4, 40]],
+  kneel: [10, 24, [34, 74, 8, -4], [24, 70, 8, -8], [72, -88, 5, -86], [68, -89, 5, -86], { floor: 1, flat: 1 }],
   sit: [2, 6, [18, 70, 8, -6], [12, 66, 8, -8], [86, 2, 5], [84, -10, 5]],
   sitwork: [12, 26, [40, 84, 10, -8], [32, 82, 10, -10], [86, 0, 5], [84, -8, 5]],
-  sitfloor: [18, 40, [52, 70, 10, -20], [48, 66, 10, -24], [132, 24, 3, 84], [126, 20, 3, 84], { floor: 1 }],
+  sitfloor: [18, 40, [52, 70, 10, -20], [48, 66, 10, -24], [141, 44, 3, 88], [136, 41, 3, 88], { floor: 1 }],
   sleep: [-90, -84, [82, 92, 6], [70, 96, 6, -20], [90, 90, 2, 128], [94, 88, 2, 122], { pel: -90, floor: 1 }],
   dance: [-6, -14, [140, 170, 20], [-60, -40, 24], [20, 4, 4, 60], [-34, -70, 4, 20]],
   fight: [12, 8, [66, 116, 10], [30, 120, 10], [40, 4, 4], [-30, -40, 4, 70]],
@@ -144,6 +144,7 @@ function figure(kind, name) {
   }
   const b = base[kind], q = pose(b, { spine: up(spine), head: up(head), dir: d, root: o.pel ? turn([1, 0, 0], o.pel) : null }), R = turn([0, 1, 0], o.yaw ?? 78);
   const P = q.V.map((v) => { const r = mv(R, v); return [r[0] * 10, -r[1] * 10]; }), pt = (v) => { const r = mv(R, v); return [r[0] * 10, -r[1] * 10]; };
+  if (o.flat) { let low = -1e9; for (const i of new Set(b.wear[0].flat())) low = Math.max(low, P[i][1]); for (const p of P) p[1] = Math.min(p[1], low - 0.2); } // the skirt lies on the floor and doesn't hang below the knees
   const used = new Set(b.wear.flat(2)); let lo = -1e9, l = 1e9, r = -1e9, t = 1e9; for (const i of used) { const [x, y] = P[i]; lo = Math.max(lo, y); t = Math.min(t, y); l = Math.min(l, x); r = Math.max(r, x); }
   const cx = pt(q.H.root)[0], S = (p) => [Math.round((p[0] - cx) * 5), Math.round((p[1] - lo) * 5)];
   const M = P.map(([x, y]) => [x - cx, y - lo]);

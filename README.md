@@ -6,7 +6,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - **System prompts** have a full-screen editor. Dictate, paste, or bring in notes from the Files app, and pick a saved prompt for a chat.
 - **Long chats carry on.** Before the model's memory is full, the chat's own model sums up the older part, and the chat goes on with the summary and the latest messages. Nothing is deleted, and you can fix a summary by hand.
 - **Memory** keeps notes about you and about what is going on, and new chats start with them.
-- **Pictures.** Tap Picture under an answer to get its most iconic moment as a black silhouette: a person, or two, with a few things and a place. As steps shows the answer as a flow instead. A picture can be saved to Photos or shared.
+- **Pictures.** Tap Picture under an answer to get its most iconic moment as a black silhouette: a person, or two, with a few things and a place. As steps shows the answer as a flow instead, and in an OpenRouter chat FLUX, an image model, can draw the scene. A picture can be saved to Photos or shared.
 - **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice. OpenRouter chats can use OpenRouter's much more natural voices (Gemini, ElevenLabs, Kokoro and others). Kokoro's English voices can also be downloaded (about 110 MB) and then run on the phone, with no internet.
 
 ## Privacy
@@ -20,7 +20,8 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - The downloaded Kokoro voice runs on the phone, in a worker that can only reach the app's own address. The text stays there.
 - Voice typing uses the browser's speech recognition, which may send the sound to Apple (in Safari), also in phone chats. The app asks before the first use. The keyboard's microphone is the other way to dictate.
 - A picture is planned by the chat's own model: it picks a pose, things and a place from the app's lists (or emoji and short labels for steps), and the app draws them with its own silhouettes. For a phone chat the app looks for words in the answer itself, and nothing leaves the phone. In an OpenRouter chat it is one more question to the same model, and costs about as much as a short message.
-- Pictures stop at a kiss or a hug between grown-ups, and everyone is dressed. When a text says or hints that someone is under 18, or the model doesn't say that everyone is grown up, two people only stand and talk.
+- Pictures stop at a kiss or a hug between grown-ups, and everyone is dressed. When a text says or hints that someone is under 18, or the model doesn't say that everyone is grown up, two people only stand and talk. The same goes when the app looks for words itself: in a phone chat, and when a model's plan can't be read.
+- Draw with FLUX is off until you say yes to its cost (about $0.008 a picture on December 27, 2026) and to where the description goes. The chat's model describes the moment in one sentence, and only that sentence, with the app's own drawing rules, goes through OpenRouter to Black Forest Labs, which keeps requests but doesn't train on them. So "Only companies that keep nothing" can't cover it. When the grown-up check doesn't pass, the app writes the sentence itself, with no kiss or hug in it. A phone chat can't use FLUX. The app takes out any color and shows under the picture what was sent and what it cost.
 - **Lock with Face ID** (in Settings) hides the app when it opens and after a minute away. The phone does the check with a passkey and only answers yes or no. It keeps other people from looking; it does not encrypt what is saved.
 
 ## Good to know
@@ -31,7 +32,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 
 ## For developers
 
-Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/picture.js` plans and draws the pictures, `js/scene.js` the scenes with people, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-9` is 0.9), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/picture.js` plans and draws the pictures, `js/scene.js` the scenes with people, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-10` is 0.10), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
 
     node --test tests/*.test.mjs
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright
