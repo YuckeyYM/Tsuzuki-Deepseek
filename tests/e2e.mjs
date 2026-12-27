@@ -168,7 +168,7 @@ const T = {
       if (u.endsWith('/key')) return r.fulfill({ headers: cors, json: { data: { limit: 5, limit_remaining: 4.5 } } });
       if (u.endsWith('/models')) return r.fulfill({ headers: cors, json: { data: [{ id: 'maker/model-a', name: 'Maker: Model A', context_length: 32768, pricing: { prompt: '0.0000002', completion: '0.0000006' } }] } });
       const q = JSON.parse(r.request().postData());
-      if (u.endsWith('/images')) { drawn.push(q); return mode === 'ok' ? r.fulfill({ headers: cors, json: { created: 1, data: [{ b64_json: jpeg, media_type: 'image/jpeg' }], usage: { cost: 0.008 } } }) : r.fulfill({ status: 400, headers: cors, json: { error: { code: 400, message: 'Request Moderated' } } }); }
+      if (u.endsWith('/images')) { drawn.push(q); return mode === 'ok' ? r.fulfill({ headers: cors, json: { created: 1, data: [{ b64_json: jpeg, media_type: 'image/jpeg' }], usage: { cost: 0.008 } } }) : mode === 'none' ? r.fulfill({ status: 404, headers: cors, json: { error: { code: 404, message: 'No endpoints found matching your data policy' } } }) : r.fulfill({ status: 400, headers: cors, json: { error: { code: 400, message: 'Request Moderated' } } }); }
       asked.push(q); const text = /silhouette/.test(q.messages[0].content) ? plan : 'SECRETNAME took her hand under the lamp, and they kissed in the rain.';
       return r.fulfill({ headers: { ...cors, 'content-type': 'text/event-stream' }, body: 'data: ' + JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n' });
     });
@@ -188,6 +188,7 @@ const T = {
     plan = plan.replace('ADULTS: yes', 'ADULTS: no'); await press('Draw again'); assert.equal(drawn.length, 2); assert.ok(!/kiss/i.test(drawn[1].prompt)); await press('Built-in picture'); assert.equal((await last()).pose, 'talk');
     // FLUX refuses: the app's own picture stays, with the reason
     mode = 'no'; await press('Draw with FLUX'); await p.waitForSelector('text=FLUX refused to draw this scene'); assert.equal((await last()).kind, 'scene'); await p.locator('.pic').scrollIntoViewIfNeeded(); await shot(p, 'flux-refused');
+    mode = 'none'; await press('Draw with FLUX'); await p.waitForSelector('text=OpenRouter says: “No endpoints found matching your data policy”'); await p.locator('.pic .why').scrollIntoViewIfNeeded(); await shot(p, 'flux-404');
     const n = drawn.length; plan = 'Sorry.'; await press('Draw with FLUX'); await p.waitForSelector('text=nothing went to FLUX'); assert.equal(drawn.length, n);
     mode = 'ok'; plan = 'WHO: woman\nPOSE: kneel\nHOLD: none\nNEAR: \ud83e\uded6 \ud83c\udf75\nPLACE: room\nCAPTION: Tea\nADULTS: yes'; await press('Draw again'); assert.equal(await p.locator('.why').count(), 0); await p.waitForTimeout(200); await shot(p, 'scene1');
     await say(p, 'Thank you'); assert.ok(asked.every((q) => q.provider.zdr === true) && !JSON.stringify(asked.at(-1)).includes('base64'));

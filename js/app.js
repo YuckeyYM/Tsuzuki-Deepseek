@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.10'; // on every screen. 0.10 goes with tsuzuki-10 in sw.js: raise both together
+const VERSION = '0.11'; // on every screen. 0.11 goes with tsuzuki-11 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);

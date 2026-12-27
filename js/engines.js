@@ -265,11 +265,19 @@ class CloudEngine {
         body: JSON.stringify({ model: FLUX.id, prompt, resolution: '768', aspect_ratio: '4:3', output_format: 'jpeg', response_format: 'b64_json', provider: { only: [FLUX.maker], allow_fallbacks: false, data_collection: 'deny' } }) });
     } catch (e) { if (e.name === 'AbortError') throw e; throw new Error("I couldn't reach FLUX. Check your internet connection."); }
     const j = await r.json().catch(() => null), said = String(j?.error?.message || '') + JSON.stringify(j?.error?.metadata || '');
-    if (/moderat|safety|flagged|content policy|prohibited/i.test(said)) throw new Error('FLUX refused to draw this scene.');
-    if (r.status === 404) throw new Error("OpenRouter doesn't offer FLUX to your account right now. Your privacy settings on openrouter.ai may leave out companies that keep requests.");
-    if (!r.ok || j?.error) throw r.ok || r.status >= 500 ? new Error(`FLUX didn't finish the picture. Try again in a minute.`) : this.#explain(r.status, j);
+    if (r.status !== 404 && j?.error?.code !== 404 && /moderat|safety(?! retention)|flagged|content policy|prohibited/i.test(said)) throw new Error('FLUX refused to draw this scene.');
+    const why = this.#plain(j?.error?.message, prompt), says = why ? ` OpenRouter says: “${why.replace(/[.…]+$/, "")}”.` : ` OpenRouter gave no reason (error ${j?.error?.code || r.status}).`;
+    if (r.status === 404 || j?.error?.code === 404) throw new Error("OpenRouter doesn't offer FLUX to your account right now." + says + ' On openrouter.ai, look in Settings, Privacy: zero data retention for “All other models” leaves FLUX out.');
+    if (r.status === 401 || r.status === 402 || r.status === 429) throw this.#explain(r.status, j && { error: { message: why } });
+    if (!r.ok || j?.error) throw new Error("FLUX didn't draw the picture." + says);
     const d = j?.data?.[0]; if (!d?.b64_json) throw new Error('FLUX sent no picture. Try again in a minute.');
     return { b64: d.b64_json, type: d.media_type || 'image/jpeg', cost: +j.usage?.cost || 0 };
+  }
+  /** OpenRouter's own words, short, and never with a key or the scene in them. */
+  #plain(text, prompt) {
+    let t = String(text || '').replace(/\s+/g, ' ').replace(/sk-[\w-]{6,}/g, '[key]').trim(); if (this.key) t = t.split(this.key).join('[key]');
+    for (const p of [prompt, prompt.split('The scene: ')[1]]) if (p) t = t.split(p.replace(/\s+/g, ' ').trim()).join('[scene]');
+    return t.length > 180 ? t.slice(0, 180).trimEnd() + '…' : t;
   }
   #explain(status, j) {
     const m = String(j?.error?.message || '').slice(0, 200);
