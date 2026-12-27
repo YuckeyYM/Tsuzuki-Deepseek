@@ -6,6 +6,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - **System prompts** have a full-screen editor. Dictate, paste, or bring in notes from the Files app, and pick a saved prompt for a chat.
 - **Long chats carry on.** Before the model's memory is full, the chat's own model sums up the older part, and the chat goes on with the summary and the latest messages. Nothing is deleted, and you can fix a summary by hand.
 - **Memory** keeps notes about you and about what is going on, and new chats start with them.
+- **Pictures.** Tap Picture under an answer to get a simple black silhouette picture that explains it. It can be saved to Photos or shared.
 - **Voice.** Tap the microphone to say your message instead of typing it. Answers can be read aloud, one by one with Listen, or each new one by itself. English and Japanese each get their own voice. OpenRouter chats can use OpenRouter's much more natural voices (Gemini, ElevenLabs, Kokoro and others). Kokoro's English voices can also be downloaded (about 110 MB) and then run on the phone, with no internet.
 
 ## Privacy
@@ -18,6 +19,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 - With an OpenRouter voice, the answer's text goes to OpenRouter and the voice company, and each reading is paid from your OpenRouter credit. Only OpenRouter chats can use them; phone chats always use the phone's voices.
 - The downloaded Kokoro voice runs on the phone, in a worker that can only reach the app's own address. The text stays there.
 - Voice typing uses the browser's speech recognition, which may send the sound to Apple (in Safari), also in phone chats. The app asks before the first use. The keyboard's microphone is the other way to dictate.
+- A picture is planned by the chat's own model: it picks emoji and short labels, and the app draws them with its own silhouettes. For a phone chat this happens on the phone. In an OpenRouter chat it is one more question to the same model, and costs about as much as a short message.
 - **Lock with Face ID** (in Settings) hides the app when it opens and after a minute away. The phone does the check with a passkey and only answers yes or no. It keeps other people from looking; it does not encrypt what is saved.
 
 ## Good to know
@@ -28,7 +30,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 
 ## For developers
 
-Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-7` is 0.7), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/picture.js` plans and draws the pictures, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-8` is 0.8), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
 
     node --test tests/*.test.mjs
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright
@@ -36,3 +38,5 @@ Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js
 Phone models run on [wllama](https://github.com/ngxson/wllama) 4.1.0 and 2.3.7, which contain [llama.cpp](https://github.com/ggml-org/llama.cpp). Both are under the MIT license; the texts are in `vendor/`. No code from PocketPal is used.
 
 The downloaded voice is [Kokoro 82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) (Apache 2.0). `js/kokoro.js` downloads it and `js/kokoro-worker.js` runs it with kokoro-js (Apache 2.0) and ONNX Runtime (MIT). kokoro-js contains [eSpeak NG](https://github.com/espeak-ng/espeak-ng), which is under the GPL 3. The texts and sources are in `vendor/kokoro-1.2.1/`.
+
+The silhouettes in `vendor/silhouettes/` are made from [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) by Microsoft (MIT), with words from [Emojibase](https://github.com/milesj/emojibase) (MIT). `tools/silhouettes.mjs` makes the file; the app itself doesn't need it. Text of a model is never drawn as markup: only shapes from that file and plain text get into a picture.

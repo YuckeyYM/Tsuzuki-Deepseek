@@ -1,6 +1,7 @@
 // One reply, from the person's message to the answer, with the tidying up in between.
 import * as C from './continuity.js';
 import * as M from './memory.js';
+import * as P from './picture.js';
 import { engineFor } from './engines.js';
 
 const part = (chat) => chat.parts[chat.parts.length - 1];
@@ -56,6 +57,28 @@ export async function measure(chat) {
   const e = engineFor(chat);
   const tokens = await C.countMessages(C.buildMessages(chat), e.count);
   return { tokens, ctx: e.ctx(), pressure: C.pressure(tokens, e.ctx()) };
+}
+
+/** Plans a silhouette picture for one answer. The chat's own model does it, so a phone chat stays on the phone. */
+export async function planPicture(chat, m, opts, { signal, status = () => {} } = {}) {
+  await P.load();
+  const e = engineFor(chat), cloudy = chat.kind === 'cloud', all = chat.parts.flatMap((p) => p.messages);
+  await e.ready(chat, opts, status);
+  status('Planning the picture…');
+  const question = all.slice(0, all.indexOf(m)).reverse().find((x) => x.role === 'user')?.content || '';
+  let text = m.content;
+  const room = cloudy ? 3000 : Math.floor(e.ctx() * 0.45);
+  while ((await e.count(text)) > room) text = text.slice(0, Math.floor(text.length * 0.8)); // the start says what it is about
+  const messages = P.askFor(question, text, !cloudy);
+  let plan = null;
+  for (let go = 0; go < 2 && !plan; go++) { // models that think first need the room
+    const r = await e.chat(chat, { messages, maxTokens: cloudy ? 3000 : 160, temperature: go ? 0.7 : 0.3, signal });
+    plan = P.readPlan(r.text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, ''), !cloudy);
+    if (!cloudy) { plan = P.onlyFrom(plan, m.content); break; }
+  }
+  if (!plan && !cloudy) plan = P.planFromText(m.content);
+  if (!plan) throw new Error("I found no picture for this answer. Try another answer or another model.");
+  return plan;
 }
 
 /**

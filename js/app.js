@@ -3,12 +3,13 @@ import * as S from './store.js';
 import { render, stripFrontMatter } from './text.js';
 import { PHONE_MODELS, TOO_BIG, phone, cloud, engineFor, fastBuild } from './engines.js';
 import * as M from './memory.js';
-import { reply, carryOn, measure, takeNotes, newSince, notes } from './session.js';
+import { reply, carryOn, measure, takeNotes, newSince, notes, planPicture } from './session.js';
 import * as V from './voice.js';
 import * as K from './kokoro.js';
 import * as L from './lock.js';
+import * as P from './picture.js';
 
-const VERSION = '0.7'; // on every screen. 0.7 goes with tsuzuki-7 in sw.js: raise both together
+const VERSION = '0.8'; // on every screen. 0.8 goes with tsuzuki-8 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -19,7 +20,7 @@ function h(sel, props, ...kids) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v == null || v === false) continue;
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else if (k === 'html') e.innerHTML = v; // only ever render() output or the icons below
+    else if (k === 'html') e.innerHTML = v; // only ever render() or P.draw() output, or the icons below
     else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v);
   }
   e.append(...kids.flat().filter((x) => x != null && x !== false));
@@ -282,17 +283,32 @@ VIEWS.chat = () => {
     const inPart = part(c).messages.includes(m), idle = !jobs.has(c.id);
     return h('div.msg.' + m.role, {},
       m.role === 'user' ? h('div.bub', {}, m.content) : h('div.bub', { html: render(m.content) }),
+      m.picture && pictureBox(m),
       m.looped && h('p.sub', {}, 'I stopped the model here, because it was repeating itself.'),
       h('div.acts', {},
         V.canSpeak && m.role === 'assistant' && (V.speakingId() === m.id
           ? act('Stop', () => V.stopSpeaking(), true) : act('Listen', () => readOut(c, m))),
         act('Copy', () => navigator.clipboard.writeText(m.content).then(() => toast('Copied'), () => toast("Safari didn't allow copying."))),
+        idle && m.role === 'assistant' && !m.picture && act('Picture', () => { makePicture(c, m); full(true); }),
         act(m.pinned ? 'Pinned' : 'Pin', () => { m.pinned = !m.pinned; saveChat(c); full(); toast(m.pinned ? 'The model keeps this word for word.' : 'Unpinned'); }, m.pinned),
         idle && inPart && m.role === 'user' && act('Edit', () => {
           const ms = part(c).messages; ms.splice(ms.indexOf(m)); box.value = c.unsent = m.content; saveChat(c); full(); grow(); box.focus(); }),
         idle && isLast && m.role === 'assistant' && inPart && act('Try again', () => { drop(m.id); saveChat(c); answer(c); full(true); }),
         idle && isLast && m.cut && act('Go on', () => { box.value = c.kind === 'phone' && C.languageOf(m.content) === 'ja' ? '続けてください。' : 'Please go on.'; submit(); })));
   };
+  const pictureBox = (m) => {
+    const box = h('figure.pic', { id: 'pic-' + m.id });
+    const fill = () => {
+      const s = P.draw(m.picture);
+      box.replaceChildren(s ? h('div', { html: s }) : h('p.sub', {}, "This picture can't be shown."), h('div.acts', {},
+        s && act('Save picture', () => savePicture(m.picture)),
+        !jobs.has(c.id) && act('Draw again', () => { makePicture(c, m); full(true); }),
+        act('Remove', () => { m.picture = null; saveChat(c); full(); })));
+    };
+    if (P.ready()) fill(); else P.load().then(() => { fill(); if (nearEnd) log.scrollTop = log.scrollHeight; }, fail);
+    return box;
+  };
+  let nearEnd = true;
   const joint = (p, i) => h('details.join' + (c.kind === 'cloud' ? '.c' : ''), {},
     h('summary', {}, `Part ${i + 1}: carried on with a summary`),
     h('div.stack', {},
@@ -320,7 +336,9 @@ VIEWS.chat = () => {
     else if (!job && lastM?.role === 'user') nodes.push(h('button.quiet', { onclick: () => { answer(c); full(true); } }, 'Get the answer'));
     log.replaceChildren(...nodes.filter(Boolean));
     buttons(); tick();
+    nearEnd = atEnd;
     if (atEnd) log.scrollTop = log.scrollHeight;
+    if (drawn && !job) { const e = document.getElementById('pic-' + drawn); drawn = null; e?.scrollIntoView({ block: 'start' }); }
   };
   const tick = () => {
     const job = jobs.get(c.id);
@@ -407,6 +425,29 @@ function answer(c) {
       jobs.delete(c.id); paint(c.id, true);
     }
   });
+}
+// ---------------------------------------------------------------- pictures
+let drawn = null; // the answer that just got its picture, to bring it into view
+function makePicture(c, m) {
+  if (jobs.has(c.id)) return;
+  if (!c.model) return models(c.kind, c);
+  if (c.kind === 'cloud' && !set.key) { go('settings'); toast('Add your OpenRouter key first.'); return; }
+  const job = { status: 'Planning the picture…', text: '', ac: new AbortController() }; jobs.set(c.id, job);
+  queue = queue.then(async () => {
+    try {
+      job.ac.signal.throwIfAborted();
+      if (c.kind === 'phone' && !phone.isReady(c, opts(c))) localStorage.setItem(GUARD, c.model.name);
+      const plan = await planPicture(c, m, opts(c), { signal: job.ac.signal, status: (t) => { if (/^Planning/.test(t)) localStorage.removeItem(GUARD); job.status = t; paint(c.id); } });
+      m.picture = plan; drawn = m.id; await saveChat(c);
+    } catch (e) { fail(e); } finally { localStorage.removeItem(GUARD); jobs.delete(c.id); paint(c.id, true); }
+  });
+}
+async function savePicture(plan) {
+  try {
+    const f = await P.toFile(plan);
+    if (navigator.canShare?.({ files: [f] })) return await navigator.share({ files: [f] });
+    const a = h('a', { href: URL.createObjectURL(f), download: f.name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4);
+  } catch (e) { fail(e); }
 }
 function explain(e, c) {
   if (e.name !== 'TooLongError') return e.message || String(e);
@@ -676,7 +717,7 @@ VIEWS.settings = () => {
       lab('Your chats'), group(
         row({ title: 'Save a backup file', sub: 'Chats, prompts and notes, without your key. Deleting the app icon deletes everything in the app.', onclick: backup }),
         row({ title: 'Bring back a backup', onclick: restore }), lockRow),
-      h('p.sub', {}, 'Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3).')));
+      h('p.sub', {}, 'Phone models run on wllama and llama.cpp (MIT license). The Kokoro voice runs on kokoro-js (Apache 2.0), ONNX Runtime (MIT) and eSpeak NG (GPL 3). The silhouettes are made from Fluent Emoji by Microsoft (MIT).')));
 };
 
 function voiceSettings(flip) {

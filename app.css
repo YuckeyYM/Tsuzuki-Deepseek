@@ -53,6 +53,10 @@ button:disabled{opacity:.4}
 .bub p+p,.bub ul,.bub ol,.bub pre,.bub .hd{margin-top:.6em}.bub ul,.bub ol{padding-left:1.4em}.hd{font-weight:700}
 .bub pre{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;overflow-x:auto;font-size:14px}
 .bub code{font-family:ui-monospace,Menlo,monospace;font-size:.92em}
+.pic{scroll-margin-top:8px;margin:10px 0 4px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:6px 6px 0;max-width:460px}
+.pic svg{display:block;width:100%;height:auto}.ink,.word{fill:var(--ink)}.word{font-weight:500}.word.title{font-weight:700}
+.line{fill:none;stroke:var(--soft);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.msg .pic .acts{margin:2px 0 2px 2px}
 .join{margin:22px 0;border-left:3px solid var(--phone);padding:2px 0 2px 12px;font-size:15px}
 .join.c{border-color:var(--cloud)}
 .join summary{font-weight:600;min-height:40px;display:flex;align-items:center;cursor:pointer;list-style:none}
