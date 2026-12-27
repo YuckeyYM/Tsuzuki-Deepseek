@@ -33,7 +33,7 @@ A chat app for the iPhone's Home Screen. The name is Japanese for "to be continu
 
 ## For developers
 
-Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/picture.js` plans and draws the pictures, `js/scene.js` the scenes with people, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-13` is 0.13), or phones keep the old version. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
+Plain JavaScript with no build step. `js/continuity.js` makes the summaries, `js/memory.js` keeps the notes and the privacy rule, `js/engines.js` runs the models, `js/voice.js` does voice typing and reading aloud, `js/lock.js` asks for Face ID, `js/picture.js` plans and draws the pictures, `js/scene.js` the scenes with people, `js/app.js` is the screen. After a change, raise the number in `sw.js` and `VERSION` in `js/app.js` together (`tsuzuki-14` is 0.14), or phones keep the old version. When a file in `vendor/wllama` or `vendor/wllama-2` changes, change the name of `WLLAMA` in `sw.js` too. The version is shown at the bottom of every screen. An open app changes to the new version by itself on the list of chats.
 
     node --test tests/*.test.mjs
     GGUF=small.gguf CHROME=/path/to/chrome node tests/e2e.mjs     # needs playwright
