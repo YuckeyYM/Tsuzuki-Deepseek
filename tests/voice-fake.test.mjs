@@ -41,16 +41,29 @@ globalThis.fetch = async (url, o = {}) => {
   }
   throw new Error('unexpected fetch ' + url);
 };
+// Its clock only moves while it runs, and a phone can stop it: 'interrupted', or 'running' with a clock that stands still.
+const phone = { made: [], blocked: false }; // blocked: a new one doesn't start either
 globalThis.AudioContext = class {
-  state = 'running'; destination = {};
-  resume() { return Promise.resolve(); }
-  createBuffer(_, n) { return { duration: 0, copyToChannel(x) { if (n > 1) this.text = x.text; } }; }
-  createBufferSource() {
-    return { connect() {}, stop() { this.stopped = true; },
-      start() { if (this.buffer.text) played.push(this.buffer.text); setTimeout(() => !this.stopped && this.onended?.(), this.buffer.text?.includes('long') ? 400 : 10); } };
+  constructor() { this.state = 'suspended'; this.t = 0; this.last = Date.now(); this.sources = new Set(); this.destination = {}; phone.made.push(this); this.tick = setInterval(() => this.step(), 5); this.tick.unref(); }
+  get currentTime() { this.step(); return this.t; }
+  step() {
+    const at = Date.now(), d = (at - this.last) / 1000; this.last = at; if (this.state !== 'running' || this.frozen) return;
+    this.t += d; for (const s of this.sources) if (this.t >= s.until) { this.sources.delete(s); played.push(s.buffer.text); s.onended?.(); }
   }
-  async decodeAudioData(ab) { return { duration: 0.05, text: new TextDecoder().decode(ab) }; }
+  /** What the phone does. How: 'interrupted' or 'frozen'. stuck: resume() doesn't help. */
+  cut(how, stuck) { this.step(); this.stuck = stuck; if (how === 'frozen') this.frozen = true; else this.state = 'interrupted'; }
+  resume() { this.step(); this.asked = (this.asked || 0) + 1; if (this.stuck || phone.blocked) return new Promise(() => {}); if (this.state !== 'running') { this.state = 'running'; this.frozen = false; } return Promise.resolve(); }
+  suspend() { this.step(); if (this.stuck) return new Promise(() => {}); this.state = 'suspended'; return Promise.resolve(); }
+  close() { this.state = 'closed'; clearInterval(this.tick); return Promise.resolve(); }
+  createBuffer(_, n, hz) { return { duration: n / hz, copyToChannel(x) { this.text = x.text; } }; }
+  createBufferSource() {
+    const c = this;
+    return { connect() {}, stop() { c.sources.delete(this); },
+      start(_, at = 0) { if (!this.buffer.text) return; starts.push([this.buffer.text, at, c.state, !!c.frozen]); this.until = c.currentTime + this.buffer.duration - at; c.sources.add(this); } };
+  }
 };
+const starts = [];
+globalThis.OfflineAudioContext = class { async decodeAudioData(ab) { const text = new TextDecoder().decode(ab); return { duration: text.includes('long') ? 0.4 : 0.05, text }; } };
 const V = await import('../js/voice.js');
 
 test('picks natural, local voices, and the one the person chose', () => {
@@ -154,16 +167,16 @@ test('tells why it failed, and that nothing was played', async () => {
 });
 
 test('Stop ends the reading and the download', async () => {
-  calls.length = 0; played.length = 0;
+  calls.length = 0; starts.length = 0;
   const p = V.speakCloud('This is a long first part of the answer, read for quite a while.\n次は slow な部分で、作るのに時間がかかります。', { id: 'c2', key: 'k', model: 'hexgrad/kokoro-82m', voiceEn: 'af_heart', voiceJa: 'jf_alpha' });
   await wait(100); assert.equal(V.speakingId(), 'c2');
   V.stopSpeaking(); await p;
   assert.equal(V.speakingId(), null);
   assert.ok(calls.every((c) => c.signal.aborted));
-  assert.equal(played.length, 1);
+  assert.equal(starts.length, 1);
 });
 
-const sound = (t) => { const samples = new Float32Array(10); samples.text = 'K:' + t; return { samples, rate: 24000 }; };
+const sound = (t) => { const samples = new Float32Array(1000); samples.text = 'K:' + t; return { samples, rate: 24000 }; };
 test('a downloaded voice reads the English, the phone voice the Japanese', async () => {
   said.length = 0; played.length = 0; const made = [];
   await V.speak('Good morning, my friend. 「went」が正しいです。 See you again tomorrow.', { id: 'k1', voiceEn: 'kokoro:af_heart', natural: async (t) => { made.push(t); return sound(t); } });
@@ -215,4 +228,75 @@ test('if OpenRouter fails in the middle, the phone goes on from there', async ()
   assert.match(e.message, /busy/); assert.equal(e.played, 1); assert.deepEqual(played, ['A fine opening sentence.']);
   const p = V.speak(e.rest, { id: 'f' }); src.end('A fine opening sentence. Broken is the second one. And this is the last.'); await p;
   assert.deepEqual(said.map((u) => u.text), ['Broken is the second one.', 'And this is the last.']);
+});
+
+// ------------------------------------------------ an iPhone that stops the sound
+const LONG = 'This is a long opening sentence.';
+const late = (n) => new Promise((r) => setTimeout(r, n));
+test('every message starts like the first one: a fresh way out in the tap, and nothing left open after a reading', async () => {
+  phone.made.length = played.length = 0;
+  for (const text of ['The first answer is this.', 'The second answer is this.', 'And here comes the third.']) {
+    V.unlock(true); const mine = phone.made.at(-1); assert.equal(mine.asked, 1, 'started inside the tap');
+    await V.speakCloud(text, { id: 'n', ...TTS }); assert.equal(phone.made.at(-1), mine); await late(1100);
+    assert.equal(mine.state, 'closed');
+  }
+  assert.equal(phone.made.length, 3); assert.equal(played.length, 3);
+});
+test('a second message right after the first gets a fresh way out when the old one is silent', async () => {
+  played.length = 0; V.stopSpeaking(); await late(1100); V.unlock(true); const a = phone.made.at(-1); await V.speakCloud('A quick first answer here.', { id: 'q', ...TTS });
+  a.cut('interrupted', true); await late(1100);
+  V.unlock(true); const b = phone.made.at(-1); assert.notEqual(a, b); const from = Date.now(); await V.speakCloud('A quick second answer here.', { id: 'q', ...TTS });
+  assert.ok(Date.now() - from < 400, 'late: ' + (Date.now() - from)); assert.deepEqual(played, ['A quick first answer here.', 'A quick second answer here.']);
+});
+for (const how of ['interrupted', 'frozen']) {
+  test(`stopped while the model thinks (${how}): nothing is played into silence, and it comes back`, async () => {
+    starts.length = played.length = 0; V.unlock(true); await late(60); phone.made.at(-1).cut(how); const n = phone.made.length;
+    await V.speakCloud(`Nobody missed the ${how} start. This follows after it.`, { id: 's', ...TTS });
+    assert.deepEqual(played, [`Nobody missed the ${how} start.`, 'This follows after it.']); assert.ok(starts.every(([, , state, frozen]) => state === 'running' && !frozen)); assert.equal(phone.made.length, n);
+    assert.match(V.voiceTimes().at(-1), how === 'frozen' ? /restarted 1x/ : /sound started \d/);
+  });
+  test(`stopped in the middle of a sentence for good (${how}): a new way out goes on from there`, async () => {
+    starts.length = played.length = 0; V.unlock(true); const c = phone.made.at(-1);
+    const p = V.speakCloud(`${LONG} Then it goes on as before.`, { id: 'm', ...TTS }); while (!starts.length) await late(10); await late(230); c.cut(how, true); await p;
+    assert.notEqual(phone.made.at(-1), c); assert.deepEqual(played, [LONG, 'Then it goes on as before.']); assert.equal(starts[1][0], starts[0][0], 'the same sentence again');
+    assert.ok(starts[1][1] < 0.3, 'from about where it stopped: ' + starts[1][1]); assert.equal(V.speakingId(), null);
+  });
+}
+test('no way out at all: it says so, loses no sentence, and the phone voice can go on', async () => {
+  starts.length = played.length = said.length = 0; V.unlock(true); phone.made.at(-1).cut('interrupted', true); phone.blocked = true; let e;
+  try { await V.speakCloud('Nothing of this is heard. Nor of this.', { id: 'x', ...TTS }); } catch (x) { e = x; } finally { phone.blocked = false; }
+  assert.match(e.message, /didn't start/); assert.equal(e.played, 0); assert.deepEqual([starts, played], [[], []]);
+  await V.speak(e.rest, { id: 'x' }); assert.equal(said.map((u) => u.text).join(' '), 'Nothing of this is heard. Nor of this.'); assert.match(V.voiceTimes().at(-1), /sound started never.*phone voice/);
+});
+test('Stop also works while it tries to get the sound back', async () => {
+  starts.length = 0; V.unlock(true); phone.made.at(-1).cut('interrupted', true); phone.blocked = true;
+  const p = V.speakCloud('This one is stopped early.', { id: 'y', ...TTS }); await late(300); V.stopSpeaking(); await p; phone.blocked = false; assert.equal(V.speakingId(), null); assert.deepEqual(starts, []);
+});
+test('the sound goes back to the phone after a reading, and at once for voice typing', async () => {
+  const types = []; globalThis.navigator.audioSession = { set type(t) { types.push(t); } };
+  V.unlock(true); await V.speakCloud('Then the music may go on.', { id: 'z', ...TTS }); assert.deepEqual(types, ['playback']); await late(1100); assert.deepEqual(types, ['playback', 'auto']);
+  types.length = 0; V.unlock(true); const c = phone.made.at(-1); const p = V.speakCloud(LONG, { id: 'z', ...TTS }); await late(100); const l = V.listen({ onText() {}, onEnd() {} });
+  assert.equal(types.at(-1), 'auto'); assert.equal(c.state, 'closed'); l.cancel(); await p; const n = types.length; await late(1100); assert.equal(types.length, n, 'nothing changes while it listens');
+  delete globalThis.navigator.audioSession;
+});
+test('the times say which part was slow, and hold nothing of the text', async () => {
+  const src = V.growing(); V.unlock(true); await late(250); src.push('A slow voice reads this one. '); const p = V.speakCloud(src, { id: 't', ...TTS }); await late(500); src.end('A slow voice reads this one. And the end came late.'); await p;
+  const t = V.voiceTimes().at(-1); assert.match(t, /^\d\d:\d\d: first words 0\.[23] s, sentence ready 0\.[23] s, sound received 0\.[56] s, sound started 0\.[5-7] s/); assert.ok(!/slow|voice reads|end came/.test(t)); assert.ok(V.voiceTimes().length <= 6);
+});
+for (const how of ['interrupted', 'frozen']) {
+  test(`a tap on Listen brings the sound back without closing the app (${how}, resume() never answers)`, async () => {
+    starts.length = played.length = 0; V.unlock(true); const c = phone.made.at(-1), quietly = V.speakCloud(LONG, { id: 'l', ...TTS }); while (!starts.length) await late(10); await late(1000 - (Date.now() % 7)); c.cut(how, true); await quietly.catch(() => {});
+    V.unlock(true); const d = phone.made.at(-1); await late(1100); d.cut(how, true); const n = phone.made.length; // broken again, while nothing is read
+    V.stopSpeaking(); V.unlock(true); assert.equal(phone.made.length, n + 1, 'the broken one is thrown away in the tap'); assert.equal(d.state, 'closed'); played.length = 0; const from = Date.now();
+    await V.speakCloud('Here is the answer once more.', { id: 'l', ...TTS }); assert.deepEqual(played, ['Here is the answer once more.']); assert.ok(Date.now() - from < 400);
+  });
+  test(`a tap on Listen also ends a reading that hangs in silence (${how})`, async () => {
+    starts.length = played.length = 0; V.unlock(true); await late(1050); const c = phone.made.at(-1); c.cut(how, true); phone.blocked = true; const hangs = V.speakCloud('This one hangs in silence.', { id: 'h', ...TTS }); await late(200); assert.equal(V.speakingId(), 'h');
+    phone.blocked = false; V.stopSpeaking(); V.unlock(true); await V.speakCloud('This one is heard at once.', { id: 'i', ...TTS }); await hangs; assert.deepEqual(played, ['This one is heard at once.']);
+  });
+}
+test('a sound that never arrives does not keep the voice quiet', async () => {
+  const real = globalThis.fetch, was = V.limits.sound; V.limits.sound = 300; globalThis.fetch = (u, o) => (o?.body?.includes('Lost') ? new Promise(() => {}) : real(u, o)); played.length = 0; let e; V.unlock(true);
+  try { await V.speakCloud('The beginning is here all right. Lost is what follows after it.', { id: 'j', ...TTS }); } catch (x) { e = x; } finally { globalThis.fetch = real; V.limits.sound = was; }
+  assert.match(e.message, /too long/); assert.deepEqual([e.played, played], [1, ['The beginning is here all right.']]); assert.equal(e.rest.peek().text, 'Lost is what follows after it.'); assert.equal(V.speakingId(), null);
 });

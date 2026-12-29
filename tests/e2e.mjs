@@ -1,5 +1,5 @@
 // Drives the real app in a real browser.
-//   GGUF=/path/to/small.gguf CHROME=/path/to/chrome node tests/e2e.mjs [phone|offline|cloud|picture|flux|download|guard]
+//   GGUF=/path/to/small.gguf CHROME=/path/to/chrome node tests/e2e.mjs [phone|offline|cloud|picture|flux|voice|download|guard]
 // Needs `npm i playwright`. OpenRouter and Hugging Face are played by this script; the phone model is real.
 import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import https from 'node:https'; import { execFileSync } from 'node:child_process'; import { serve } from './serve.mjs';
 const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
@@ -204,6 +204,37 @@ const T = {
     const q = await page(); await q.click('.primary'); await importModel(q); await say(q, 'They kiss.', 90000); await q.click('.acts button:text-is("Picture")'); await q.waitForSelector('.pic svg', { timeout: 60000 });
     assert.equal(await q.locator('button:text-is("Image model")').count(), 0); assert.deepEqual(q.out, []);
     console.log('flux: lists cost and company first, draws, saves, falls back with the reason, and is not there in a phone chat');
+  },
+  async voice() { // three answers read aloud by an OpenRouter voice, which this script plays with a beep; the sound is stopped between them
+    const wav = (sec) => { const n = Math.round(24000 * sec), w = Buffer.alloc(44 + n * 2); w.write('RIFF', 0); w.writeUInt32LE(36 + n * 2, 4); w.write('WAVEfmt ', 8); w.writeUInt32LE(16, 16); w.writeUInt16LE(1, 20); w.writeUInt16LE(1, 22); w.writeUInt32LE(24000, 24); w.writeUInt32LE(48000, 28); w.writeUInt16LE(2, 32); w.writeUInt16LE(16, 34); w.write('data', 36); w.writeUInt32LE(n * 2, 40); for (let i = 0; i < n; i++) w.writeInt16LE(Math.round(3000 * Math.sin(i / 9)), 44 + i * 2); return w; };
+    const p = await page(); let spoken = [], n = 0;
+    await p.addInitScript(() => { const Real = AudioContext; window.made = []; window.AudioContext = class extends Real { constructor(...a) { super(...a); window.made.push(this); } }; });
+    await p.route('https://openrouter.ai/**', async (r) => {
+      const u = r.request().url(), headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+      if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers });
+      if (u.endsWith('/key')) return r.fulfill({ headers, json: { data: { limit: 5, limit_remaining: 4.5 } } });
+      if (u.endsWith('/audio/speech/models')) return r.fulfill({ headers, json: { data: [{ id: 'google/gemini-3.8-flash-tts', name: 'Gemini TTS', output_modalities: [{ type: 'speech', supported_parameters: { voice: { values: ['Kore'] }, response_format: { values: ['wav'] } } }] }] } });
+      if (u.endsWith('/models')) return r.fulfill({ headers, json: { data: [{ id: 'maker/model-a', name: 'Maker: Model A', context_length: 32768, pricing: { prompt: '0.0000002', completion: '0.0000006' } }] } });
+      if (u.endsWith('/audio/speech')) { spoken.push(JSON.parse(r.request().postData()).input); return r.fulfill({ headers: { ...headers, 'content-type': 'audio/wav' }, body: wav(0.4) }); }
+      return r.fulfill({ headers: { ...headers, 'content-type': 'text/event-stream' }, body: 'data: ' + JSON.stringify({ choices: [{ delta: { content: `SECRETWORD answer number ${++n} starts here. And it goes on a little.` }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n' });
+    });
+    await p.reload(); await p.click('[aria-label=Settings]'); await p.fill('input[type=password]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left');
+    await p.selectOption('select[aria-label="Voices in OpenRouter chats"]', 'google/gemini-3.8-flash-tts'); await p.click('[aria-label="Back to chats"]');
+    await p.click('.primary'); await p.click('.where'); await p.click('.tabs .cloud'); await p.click('.sheet button.row'); await p.click('[aria-label="Read answers aloud"]');
+    const times = () => p.evaluate(async () => (await import('./js/voice.js')).voiceTimes()), quiet = async () => { for (let k = 0; k < 100; k++) { await p.waitForTimeout(100); if (await p.evaluate(async () => (await import('./js/voice.js')).speakingId() === null)) return; } throw new Error('it never stops reading'); };
+    for (let i = 1; i <= 3; i++) {
+      await say(p, `Message ${i}`); await quiet(); const t = await times(); assert.equal(t.length, i); assert.match(t.at(-1), /sound started [0-2]\.\d s/); assert.ok(!/restarted|phone voice/.test(t.at(-1)), t.at(-1));
+      if (i === 1) await p.evaluate(() => window.made.at(-1).suspend()); else await p.waitForTimeout(1300);
+    }
+    assert.ok((await p.evaluate(() => window.made.slice(0, -1).map((c) => c.state))).every((x) => x === 'closed')); assert.equal(spoken.length, 4); // the second sentence is the same one each time
+    await p.evaluate(() => { const s = window.made; const old = s.length; window.addEventListener('click', () => setTimeout(() => s.length > old && s.at(-1).suspend(), 30), { once: true }); }); // the phone stops it right after the tap
+    await p.locator('.acts button:text-is("Listen")').last().click(); await p.waitForTimeout(200); await quiet(); assert.equal(spoken.length, 4, 'listening again is free'); assert.match((await times()).at(-1), /sound started [0-2]\.\d s/);
+    // the sound breaks for as long as the page lives, unless the app makes a new way out: Listen is heard without closing the app
+    await p.click('[aria-label="Read answers aloud"]'); await p.click('[aria-label="Read answers aloud"]'); await p.waitForTimeout(1200);
+    const broken = await p.evaluate(async () => { for (const c of window.made) { if (c.state !== 'closed') await c.suspend(); c.resume = () => new Promise(() => {}); } return window.made.length; });
+    await p.locator('.acts button:text-is("Listen")').last().click(); await p.waitForTimeout(200); await quiet(); assert.match((await times()).at(-1), /sound started 0\.\d s/); assert.ok(await p.evaluate((n) => window.made.length > n, broken));
+    await p.click('[aria-label="Chat menu"]'); await p.waitForSelector('text=How fast the voice started'); assert.ok(!/SECRETWORD|Message 1/.test((await times()).join())); await shot(p, 'voice-times'); assert.deepEqual(p.bad, []);
+    console.log('voice: every answer is heard soon, also after the sound was stopped:\n  ' + (await times()).join('\n  '));
   },
   async guard() { // Safari closes the page while a model loads
     const p = await page(); await p.evaluate(() => localStorage.setItem('tsuzuki-loading', 'Big Model')); await p.reload();

@@ -174,24 +174,65 @@ function voiceFor(lang, uri, localOnly) {
 
 // ----------------------------------------------------------- reading out
 let run = 0, now = null; // now: { id } while something is being read
-let ctx = null, source = null, stopper = null; // for OpenRouter voices
-const audio = () => (ctx ||= new Ctx());
+let source = null, stopper = null; // for OpenRouter voices and Kokoro
+const session = (type) => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* older Safari */ } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The way out for sound. On an iPhone it can stop by itself after a reading, after voice typing or when another app makes a sound:
+// it then says "interrupted", or still "running" with a clock that stands still (WebKit bugs 263627, 276016, 283419), and stays silent.
+// So every tap that leads to a reading gets a fresh one, and nothing is played before its clock moves.
+let ctx = null, born = 0, idle = 0;
+const audio = () => { if (!ctx) { ctx = new Ctx(); born = Date.now(); } return ctx; };
+const shut = (c) => { try { c?.close?.()?.catch?.(() => {}); } catch { /* already closed */ } };
+const wake = (c) => { try { c.resume?.()?.catch?.(() => {}); } catch { /* it is checked by its clock */ } };
+const renew = () => { const old = ctx; ctx = null; shut(old); return audio(); };
+/** Nothing is being read any more: gives the sound back to the phone, so the next reading starts like the first one. */
+function quiet() { clearTimeout(idle); const old = ctx; ctx = null; shut(old); session('auto'); }
+const rest = () => { clearTimeout(idle); idle = setTimeout(quiet, 1000); idle.unref?.(); }; // earphones still play the last word for a moment
+/** Turns a sound file into sound. It has nothing to do with the way out, so that can be replaced meanwhile. */
+let dec = null; const Off = globalThis.OfflineAudioContext;
+const decoder = () => (Off ? (dec ||= new Off(1, 1, 44100)) : audio());
+/** Does its clock move? "running" alone is not enough. */
+async function moving(c, ms) {
+  const from = c.currentTime, end = Date.now() + ms;
+  do { await sleep(25); if (c.state === 'running' && c.currentTime > from) return true; } while (Date.now() < end);
+  return false;
+}
+/** A way out that really runs, or null when the phone gives none. */
+async function output(gone, note) {
+  const c = audio(); if (c.state !== 'running') wake(c);
+  if (await moving(c, c.state === 'running' ? 300 : 1200) || gone()) return c;
+  if (note) note.fixes = (note.fixes || 0) + 1;
+  await Promise.race([Promise.resolve(c.suspend?.()).catch(() => {}), sleep(300)]); wake(c); // iOS may never answer
+  if (await moving(c, 1000) || gone()) return c;
+  const n = renew(); wake(n);
+  return (await moving(n, 2000)) || gone() ? n : null;
+}
+
+// How long the last readings with an OpenRouter voice took to start. Only times, no text, and only while the app is open.
+const times = []; let tapped = 0;
+const secs = (ms) => (ms / 1000).toFixed(1) + ' s';
+export const voiceTimes = () => times.map((t) => {
+  const at = (x) => (x ? secs(x - t.from) : 'never');
+  return `${t.clock}: first words ${at(t.words)}, sentence ready ${at(t.asked)}, sound received ${at(t.got)}, sound started ${at(t.heard)}`
+    + (t.gap >= 300 ? `, longest pause ${secs(t.gap)}` : '') + (t.fixes ? `, sound output restarted ${t.fixes}x` : '') + (t.failed ? ', then the phone voice' : '');
+});
 const changed = new Set();
 export const onSpeaking = (fn) => changed.add(fn);
 const tell = () => changed.forEach((f) => f(now?.id ?? null));
 export const speakingId = () => now?.id ?? null;
-const session = (type) => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch { /* older Safari */ } };
-
-/** Safari only lets a page make sound after a tap. Call this inside a tap, before reading out later on. */
+/** Safari only lets a page make sound after a tap. Call this inside a tap (tap: true), before reading out later on. */
 let unlocked = false;
-export function unlock() {
+export function unlock(tap = false) {
   if (canSpeak && !unlocked) {
     unlocked = true;
     const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u);
   }
+  if (tap) tapped = Date.now();
   if (canPlay) {
     try {
-      const c = audio(); if (c.state !== 'running') c.resume?.();
+      if (tap) clearTimeout(idle);
+      const c = tap && !now && ctx && Date.now() - born > 1000 ? renew() : audio(); if (c.state !== 'running') wake(c);
       const s = c.createBufferSource(); s.buffer = c.createBuffer(1, 1, 22050); s.connect(c.destination); s.start(0);
     } catch { /* no sound yet, so nothing to unlock */ }
   }
@@ -203,7 +244,7 @@ export function stopSpeaking() {
   try { source?.stop(); } catch { /* already over */ }
   source = null;
   if (canSpeak && (synth.speaking || synth.pending)) synth.cancel();
-  if (now) { now = null; session('auto'); tell(); }
+  if (now) { now = null; rest(); tell(); }
 }
 
 /**
@@ -219,7 +260,7 @@ export async function speak(text, { id = null, rate = 1, voiceEn = '', voiceJa =
   const reader = readerOf(text);
   if (reader.peek() === null) return;
   now = { id }; tell();
-  session('playback');
+  clearTimeout(idle); session('playback');
   const make = (p) => {
     if (!natural || p.lang !== 'en') return null;
     const k = ['kokoro', voiceEn, rate, p.text].join('|');
@@ -252,7 +293,7 @@ export async function speak(text, { id = null, rate = 1, voiceEn = '', voiceJa =
     }
   } finally {
     line.stop();
-    if (mine === run) { now = null; stopper = null; session('auto'); tell(); }
+    if (mine === run) { now = null; stopper = null; rest(); tell(); }
   }
 }
 function sayOne(p, { rate, uri, localOnly }, gone) {
@@ -312,7 +353,11 @@ function trouble(status, j, zdr) {
   if (status === 429) return new Error('OpenRouter is busy right now.');
   return new Error(`OpenRouter couldn't read this aloud (error ${status}). ${m}`.trim());
 }
-async function fetchAudio(p, o, signal) {
+/** Longest waits in milliseconds, so a request that never returns can't keep the voice quiet: then the phone's voice goes on. */
+export const limits = { sound: 30000, list: 6000 };
+const within = (work, ms, problem) => { let t; return Promise.race([work, new Promise((_, no) => { t = setTimeout(() => no(new Error(problem)), ms); })]).finally(() => clearTimeout(t)); };
+const fetchAudio = (p, o, signal) => within(getAudio(p, o, signal), limits.sound, 'The OpenRouter voice took too long.');
+async function getAudio(p, o, signal) {
   const voice = p.lang === 'ja' ? o.voiceJa : o.voiceEn;
   const k = [o.model, voice, o.rate, p.text].join('|');
   if (cache.has(k)) return cache.get(k);
@@ -328,22 +373,35 @@ async function fetchAudio(p, o, signal) {
       headers: { Authorization: 'Bearer ' + o.key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   } catch (e) { if (e.name === 'AbortError') throw e; throw new Error("I couldn't reach OpenRouter."); }
   if (!r.ok) throw trouble(r.status, await r.json().catch(() => null), o.zdr);
-  const buf = await audio().decodeAudioData(await r.arrayBuffer());
+  const buf = await decoder().decodeAudioData(await r.arrayBuffer());
   keep(k, buf);
   return buf;
 }
-function play(buf, gone) {
+/** Plays a sound from `at` seconds on. Tells whether it came to its end, and how far it came. */
+function clip(c, buf, at, gone, heard) {
   return new Promise((ok) => {
-    const c = audio(), s = c.createBufferSource();
-    if (c.state !== 'running') c.resume?.()?.catch(() => {}); // the phone's voice may have paused it
+    const s = c.createBufferSource(), from = c.currentTime;
     s.buffer = buf; s.connect(c.destination);
-    let done = false;
-    const end = () => { if (done) return; done = true; clearInterval(watch); if (source === s) source = null; ok(); };
-    s.onended = end; source = s; s.start();
-    // If iOS pauses the sound, onended never comes: give up after the clip's length and a bit.
-    const until = Date.now() + buf.duration * 1000 + 3000;
-    const watch = setInterval(() => { if (gone() || Date.now() > until) end(); }, 200);
+    let done = false, seen = from, still = 0;
+    const end = (all) => { if (done) return; done = true; clearInterval(watch); if (source === s) source = null; if (all && !gone()) heard?.(); ok({ all, at: Math.max(at, at + seen - from - 0.2) }); };
+    s.onended = () => end(true); source = s; s.start(0, at);
+    const watch = setInterval(() => {
+      if (gone()) return end(true);
+      const t = c.currentTime;
+      if (t > seen) { seen = t; still = 0; heard?.(); if (t - from > buf.duration - at + 1) end(true); } // now and then iOS forgets to say that it ended
+      else if (++still >= 10) { s.onended = null; try { s.stop(); } catch { /* it never ran */ } end(false); } // the phone stopped the sound
+    }, 100);
   });
+}
+/** Plays a whole sound. When the phone stops it on the way, it goes on from there. */
+async function play(buf, gone, note, heard) {
+  for (let at = 0, tries = 0; tries < 4; tries++) {
+    const c = await output(gone, note); if (gone()) return;
+    if (!c) break;
+    const r = await clip(c, buf, at, gone, heard); if (r.all) return;
+    at = r.at;
+  }
+  throw new Error("The sound didn't start on this phone.");
 }
 /**
  * Reads text with an OpenRouter voice. The text may be a growing() one. The next two pieces are fetched while one plays.
@@ -356,29 +414,34 @@ export async function speakCloud(text, { id = null, key, model, voiceEn, voiceJa
   const reader = readerOf(text);
   if (reader.peek() === null) return;
   const ac = new AbortController();
-  let line = null, p = null, played = 0;
+  let line = null, p = null, played = 0, last = 0;
+  const t = { clock: new Date().toTimeString().slice(0, 5), from: tapped && Date.now() - tapped < 6e5 ? tapped : Date.now(), words: Date.now() }; tapped = 0;
+  times.push(t); if (times.length > 6) times.shift();
+  const heard = () => { const at = Date.now(); t.heard ||= at; if (last) { t.gap = Math.max(t.gap || 0, at - last); last = 0; } };
   now = { id }; stopper = () => { ac.abort(); line?.stop(); }; tell();
-  session('playback');
+  clearTimeout(idle); session('playback');
   try {
-    const c = audio(); if (c.state !== 'running') c.resume?.()?.catch(() => {});
-    const info = (await cloudVoices().catch(() => [])).find((m) => m.id === model) || { format: 'mp3', speed: false, instructions: false };
+    const info = (await within(cloudVoices(), limits.list, 'No list').catch(() => [])).find((m) => m.id === model) || { format: 'mp3', speed: false, instructions: false };
     if (mine !== run) return;
     const o = { key, model, voiceEn, voiceJa, rate, zdr, info };
-    line = new Ahead(chunks(reader), (x) => fetchAudio(x, o, ac.signal), 2);
+    line = new Ahead(chunks(reader), (x) => {
+      t.asked ||= Date.now(); const sound = fetchAudio(x, o, ac.signal); sound.then(() => { t.got ||= Date.now(); }, () => {}); return sound;
+    }, 2);
     while ((p = await line.next())) {
       const buf = await p.sound;
       if (mine !== run) return;
-      await play(buf, () => mine !== run);
+      await play(buf, () => mine !== run, t, heard);
       if (mine !== run) return;
-      played++;
+      played++; last = Date.now();
     }
   } catch (e) {
     if (e.name === 'AbortError' || mine !== run) return;
+    t.failed = true;
     const left = [p, ...(line?.q || [])].filter(Boolean).map((x) => ({ text: x.text, lang: x.lang }));
     e.played = played; e.rest = reader.handOver(left); ac.abort(); throw e;
   } finally {
     line?.stop();
-    if (mine === run) { now = null; stopper = null; session('auto'); tell(); }
+    if (mine === run) { now = null; stopper = null; rest(); tell(); }
   }
 }
 
@@ -390,7 +453,7 @@ export async function speakCloud(text, { id = null, key, model, voiceEn, voiceJa
  */
 export function listen({ lang = 'en-US', onText, onEnd }) {
   if (!canListen) { onEnd?.("Voice typing doesn't work in this browser. Tap the message box and use the microphone on the keyboard."); return { stop() {}, cancel() {} }; }
-  stopSpeaking(); // so it doesn't hear its own voice
+  stopSpeaking(); quiet(); // so it doesn't hear its own voice, and the microphone gets the sound to itself
   const r = new Rec();
   r.lang = lang; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
   let off = false, problem = '', heard = '', timer = 0, hard = 0;

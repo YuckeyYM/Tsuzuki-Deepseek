@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.14'; // on every screen. 0.14 goes with tsuzuki-14 in sw.js: raise both together
+const VERSION = '0.15'; // on every screen. 0.15 goes with tsuzuki-15 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -132,8 +132,9 @@ function warmVoice(c) {
   else if (kokoroReads(c) && c.kind === 'cloud') K.warm();
 }
 /** Reads a message. Its content may be a V.growing() text that is still being written. */
-const readOut = (c, m) => {
-  V.unlock();
+const readOut = (c, m, tap = false) => {
+  if (tap) V.stopSpeaking(); // so a silent one is over, and this tap gets a fresh way out for the sound
+  V.unlock(tap);
   const phoneVoices = (text = m.content) => phoneRead(text, { id: m.id, localOnly: c.kind === 'phone' });
   if (!cloudReads(c)) return phoneVoices();
   V.speakCloud(m.content, { id: m.id, key: set.key, model: set.tts, voiceEn: set.ttsEn, voiceJa: set.ttsJa, rate: set.rate, zdr: set.zdr })
@@ -270,7 +271,7 @@ VIEWS.chat = () => {
   };
   const spk = h('button.tap', { onclick: () => {
     set.speak = !set.speak; saveSet();
-    if (set.speak) { V.unlock(); toast('New answers will be read aloud.'); } else { V.stopSpeaking(); toast('Answers will not be read aloud.'); }
+    if (set.speak) { V.unlock(true); toast('New answers will be read aloud.'); } else { V.stopSpeaking(); toast('Answers will not be read aloud.'); }
     spkLook(); } });
   const spkLook = () => { spk.innerHTML = set.speak ? I.loud : I.hush; spk.ariaLabel = 'Read answers aloud'; spk.ariaPressed = String(set.speak); };
   spkLook();
@@ -295,7 +296,7 @@ VIEWS.chat = () => {
       m.looped && h('p.sub', {}, 'I stopped the model here, because it was repeating itself.'),
       h('div.acts', {},
         V.canSpeak && m.role === 'assistant' && (V.speakingId() === m.id
-          ? act('Stop', () => V.stopSpeaking(), true) : act('Listen', () => readOut(c, m))),
+          ? act('Stop', () => V.stopSpeaking(), true) : act('Listen', () => readOut(c, m, true))),
         act('Copy', () => navigator.clipboard.writeText(m.content).then(() => toast('Copied'), () => toast("Safari didn't allow copying."))),
         idle && m.role === 'assistant' && !m.picture && act('Picture', () => { makePicture(c, m); full(true); }),
         act(m.pinned ? 'Pinned' : 'Pin', () => { m.pinned = !m.pinned; saveChat(c); full(); toast(m.pinned ? 'The model keeps this word for word.' : 'Unpinned'); }, m.pinned),
@@ -401,7 +402,7 @@ function answer(c) {
   if (jobs.has(c.id)) return;
   const job = { status: 'Starting…', text: '', ac: new AbortController(), mid: C.newId() };
   jobs.set(c.id, job);
-  if (set.speak) { V.unlock(); warmVoice(c); } // still inside the tap that asked for the answer
+  if (set.speak) { V.unlock(true); warmVoice(c); } // still inside the tap that asked for the answer
   let aloud = null; // the answer while it is written and read at the same time
   const mayRead = () => set.speak && view.name === 'chat' && view.id === c.id && !document.hidden && !cover;
   const readAlong = () => {
@@ -518,6 +519,8 @@ function chatMenu(c, done) {
     V.canListen && row({ title: 'Voice typing language', sub: c.voiceLang ? '' : `Follows the chat. Now: ${heardLang(c) === 'ja-JP' ? '日本語' : 'English'}`,
       right: h('select', { ariaLabel: 'Voice typing language', onchange: (e) => { c.voiceLang = e.target.value; saveChat(c); } },
         ...[['', 'Auto'], ['en-US', 'English'], ['ja-JP', '日本語']].map(([v, t]) => h('option', { value: v, selected: (c.voiceLang || '') === v }, t))) }),
+    V.voiceTimes().length && row({ title: 'How fast the voice started', sub: `${V.voiceTimes().at(-1)}. Tap to copy the last ${V.voiceTimes().length === 1 ? 'one' : V.voiceTimes().length}. Times only, none of your chat.`,
+      onclick: () => navigator.clipboard.writeText(`Tsuzuki ${VERSION}, ${set.tts}\n${V.voiceTimes().join('\n')}`).then(() => toast('Copied'), () => toast("Safari didn't allow copying.")) }),
     row({ title: 'Delete this chat', danger: true, onclick: () => deleteChat(c) }))));
 }
 
@@ -770,9 +773,9 @@ function voiceSettings(flip) {
     const online = V.voices('en').concat(V.voices('ja')).some((v) => !v.localService);
     const speed = h('select', { ariaLabel: 'Speed', onchange: (e) => { set.rate = +e.target.value; saveSet(); } },
       ...[[0.7, 'Slow'], [0.85, 'A little slow'], [1, 'Normal'], [1.15, 'A little fast'], [1.3, 'Fast']].map(([v, t]) => h('option', { value: v, selected: v === set.rate }, t)));
-    const tryIt = () => { V.unlock(); phoneRead('Hello! This is how answers will sound. こんにちは。日本語はこの声で読みます。'); };
+    const tryIt = () => { V.stopSpeaking(); V.unlock(true); phoneRead('Hello! This is how answers will sound. こんにちは。日本語はこの声で読みます。'); };
     box.replaceChildren(lab('Voice on this phone'), group(
-      V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, while it is still being written. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock() : V.stopSpeaking())) }),
+      V.canSpeak && row({ title: 'Read answers aloud', sub: 'Each new answer, while it is still being written. The speaker button in a chat does the same.', right: flip('speak', () => (set.speak ? V.unlock(true) : V.stopSpeaking())) }),
       V.canSpeak && row({ title: 'Speed', right: speed }),
       V.canSpeak && row({ title: 'English voice', right: choose('voiceEn', 'en') }),
       V.canSpeak && row({ title: 'Japanese voice', right: choose('voiceJa', 'ja') }),
@@ -835,7 +838,7 @@ function cloudVoiceSettings() {
       ...(m?.voices || []).map((v) => h('option', { value: v, selected: v === set[k] }, v)));
     const tryIt = () => {
       if (!set.key) return toast('Add your OpenRouter key first.');
-      V.unlock();
+      V.stopSpeaking(); V.unlock(true);
       V.speakCloud('Hello! This is how answers in OpenRouter chats will sound. こんにちは。日本語はこのように聞こえます。',
         { key: set.key, model: set.tts, voiceEn: set.ttsEn, voiceJa: set.ttsJa, rate: set.rate, zdr: set.zdr }).catch(fail);
     };
