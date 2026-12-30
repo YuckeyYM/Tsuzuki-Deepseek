@@ -73,10 +73,12 @@ export function readScene(text, art, young, tidy) {
   if (!word) return null;
   let who = kinds(get('WHO')).slice(0, 2), pose = word; if (!who.length) who = ['woman'];
   if (Object.hasOwn(TWO, pose)) { if (who.length < 2) who.push(who[0] === 'man' ? 'woman' : 'man'); } else if (who.length > 1) who = who.slice(0, 1);
-  const grown = !young && /^\W*yes/i.test(get('ADULTS')), changed = CLOSE.has(pose) && !grown; if (changed) pose = 'talk';
+  const adults = get('ADULTS').slice(0, 40), grown = !young && /^\W*yes/i.test(adults), changed = CLOSE.has(pose) && !grown; if (changed) pose = 'talk';
   const place = plainWords(get('PLACE')).split(/[ ,]+/).find((w) => Object.hasOwn(PLACES, w)) || 'none', none = (s) => /^\W*(none|nothing|no)\b/i.test(s) || !s;
   const hold = none(get('HOLD')) ? null : art(get('HOLD'))[0] || null, near = none(get('NEAR')) ? [] : art(get('NEAR')).filter((k) => k !== hold).slice(0, 2);
-  return { kind: 'scene', who, pose, hold, near, place, title: changed || blunt(get('CAPTION')) ? '' : tidy(get('CAPTION'), 44) };
+  // `adults` is what the model answered and `young` what the chat's own words said; `held` is the pose that
+  // was kept back. They travel with the picture, so the app can say why a kiss became two people talking.
+  return { kind: 'scene', who, pose, hold, near, place, title: changed || blunt(get('CAPTION')) ? '' : tidy(get('CAPTION'), 44), adults, young: !!young, ...(changed ? { held: word } : {}) };
 }
 /**
  * What an image model is told: [the scene in one sentence, the whole request]. The model's own sentence is used only when it says that everyone is
@@ -98,9 +100,9 @@ const SAID = [[/\bkiss|キス|口づけ/i, 'kiss'], [/\bhug|embrac|抱きしめ|
 const WHERE = [[/\brain|雨/i, 'rain'], [/\bsnow|雪/i, 'snow'], [/\bsea\b|\bbeach|\bocean|海/i, 'sea'], [/\bmountain|\bhik|山/i, 'mountain'], [/\bcaf|\bbar\b|\brestaurant|店/i, 'cafe'], [/\bkitchen|\bcook|台所|料理/i, 'kitchen'], [/\bforest|\bpark|\btree|\bgarden|森|公園|木/i, 'trees'], [/\bnight|\bmoon|\bstar|夜|月|星/i, 'night'], [/\bcity|\bstreet|\btown|街|町/i, 'city'], [/\broom|\bhouse|\bhome|部屋|家/i, 'room']];
 /** Nobody has said here that everyone is grown up, so two people never kiss or hug: they talk. */
 export function sceneFromText(text, art) {
-  let pose = SAID.find(([r]) => r.test(text))?.[1] || 'stand'; if (CLOSE.has(pose)) pose = 'talk';
+  let pose = SAID.find(([r]) => r.test(text))?.[1] || 'stand'; const was = pose; if (CLOSE.has(pose)) pose = 'talk';
   const she = /\b(she|her|woman|girl|wife|mother|lady)\b|彼女|女/i.test(text), he = /\b(he|him|his|man|husband|father|guy)\b|彼(?!女)|男/i.test(text), first = he && !she ? 'man' : 'woman', things = art(text);
-  return { kind: 'scene', who: Object.hasOwn(TWO, pose) ? [first, first === 'man' ? 'woman' : 'man'] : [first], pose, hold: /^(hold|offer|pour|drink)$/.test(pose) ? things[0] || null : null, near: pose === 'table' ? things.slice(0, 2) : [], place: WHERE.find(([r]) => r.test(text))?.[1] || 'none', title: '' };
+  return { kind: 'scene', who: Object.hasOwn(TWO, pose) ? [first, first === 'man' ? 'woman' : 'man'] : [first], pose, hold: /^(hold|offer|pour|drink)$/.test(pose) ? things[0] || null : null, near: pose === 'table' ? things.slice(0, 2) : [], place: WHERE.find(([r]) => r.test(text))?.[1] || 'none', title: '', ...(was !== pose ? { held: was } : {}) };
 }
 
 // --------------------------------------------------------------------- drawing

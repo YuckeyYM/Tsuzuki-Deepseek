@@ -6,7 +6,7 @@ const say = (o) => Object.entries({ WHO: 'woman + man', POSE: 'kiss', HOLD: 'non
 
 test('reads one person with things and a place, also when the lines are untidy', () => {
   const p = P.readScene('Sure!\n**WHO:** Woman\n- POSE: kneel (tea)\nHOLD: 🫖\nNEAR: 🍵 😊 ❤️\nPLACE: Room\nCAPTION: *Keiko* serves tea', false);
-  assert.deepEqual(p, { kind: 'scene', who: ['woman'], pose: 'kneel', hold: '1fad6', near: ['1f375'], place: 'room', title: 'Keiko serves tea' });
+  assert.deepEqual(p, { kind: 'scene', who: ['woman'], pose: 'kneel', hold: '1fad6', near: ['1f375'], place: 'room', title: 'Keiko serves tea', adults: '', young: false });
   assert.equal(P.readScene(say({ WHO: 'man', POSE: 'hold', HOLD: 'a wine bottle' }), false).hold, '1f37e');
 });
 test('two people when the moment is between them, one otherwise', () => {
@@ -18,6 +18,12 @@ test('nothing romantic unless everyone is clearly grown up', () => {
     assert.equal(P.readScene(say({ POSE: pose }), false).pose, pose);
     for (const [o, young] of [[{ ADULTS: 'no' }, false], [{ ADULTS: '' }, false], [{ ADULTS: 'not sure' }, false], [{}, true]]) assert.equal(P.readScene(say({ POSE: pose, ...o }), young).pose, 'talk');
   }
+  // A pose that was kept back says so, and carries what the model answered, so the app can explain itself.
+  const kept = P.readScene(say({ POSE: 'kiss', ADULTS: 'no' }), false);
+  assert.deepEqual([kept.pose, kept.held, kept.adults, kept.young], ['talk', 'kiss', 'no', false]);
+  assert.deepEqual([P.readScene(say({ POSE: 'hug' }), true).held, P.readScene(say({ POSE: 'hug' }), true).young], ['hug', true]);
+  assert.equal(P.readScene(say({ POSE: 'kiss' }), false).held, undefined, 'nothing was kept back');
+  assert.equal(P.readScene(say({ POSE: 'stars', ADULTS: 'no' }), false).held, undefined);
   // Looking at the sky together is not romantic: it is drawn whatever the age, caption and all.
   for (const [o, young] of [[{ ADULTS: 'no' }, false], [{ ADULTS: 'not sure' }, false], [{}, true]]) {
     const p = P.readScene(say({ POSE: 'stars', CAPTION: 'They watch the stars', ...o }), young);
@@ -25,7 +31,7 @@ test('nothing romantic unless everyone is clearly grown up', () => {
   }
   for (const t of ['Aya is 16 years old', 'a 17-year-old', 'a high school student', 'two teenagers', 'the schoolgirl', '女子高生のアヤ', '彼は15歳だ', '中学生', 'She just turned sixteen.', 'Mia is 17.', 'the two kids', '少女は笑った']) assert.ok(P.mayBeYoung(t), t);
   for (const t of ['Keiko is 32 years old', 'a 21-year-old whisky, 18 years old', '彼女は35歳', 'He teaches at a university', 'She smiled at 7 o\'clock', 'It is 10 minutes away', 'You are kidding', 'They are 15 years together', 'It is 11 pm', 'childhood friends, now 40']) assert.ok(!P.mayBeYoung(t), t);
-  for (const t of ['They kiss under the moon.', 'She hugs him, both are 40.', 'They walk, holding hands.', '二人はキスをした。']) assert.equal(P.sceneFromText(t).pose, 'talk', t);
+  for (const t of ['They kiss under the moon.', 'She hugs him, both are 40.', 'They walk, holding hands.', '二人はキスをした。']) { assert.equal(P.sceneFromText(t).pose, 'talk', t); assert.ok(P.sceneFromText(t).held, t); }
   assert.equal(P.readScene(say({ ADULTS: 'no' }), false).title, '', 'no caption about a kiss that is not drawn'); assert.equal(P.readScene(say({ CAPTION: 'They have sex' }), false).title, '');
 });
 test('without a readable plan the app looks for words itself', () => {
