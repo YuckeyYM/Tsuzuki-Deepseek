@@ -6,7 +6,8 @@
 //
 // The privacy rule lives here. A note that came from a phone chat has
 // cloudOk = false, nothing in the app can change that, and allowed() leaves it
-// out of everything an OpenRouter chat sends, the note-taking step included.
+// out of everything a chat on a model service sends, the note-taking step
+// included, whichever of the two services that chat runs on.
 import { estimateTokens, languageOf, newId } from './continuity.js';
 
 export const allowed = (notes, kind) => (kind === 'cloud' ? notes.filter((n) => n.cloudOk === true) : notes);

@@ -1,6 +1,6 @@
 // Drives the real app in a real browser.
-//   GGUF=/path/to/small.gguf CHROME=/path/to/chrome node tests/e2e.mjs [phone|offline|cloud|picture|flux|voice|download|guard]
-// Needs `npm i playwright`. OpenRouter and Hugging Face are played by this script; the phone model is real.
+//   GGUF=/path/to/small.gguf CHROME=/path/to/chrome node tests/e2e.mjs [phone|offline|cloud|deepseek|picture|flux|voice|download|guard]
+// Needs `npm i playwright`. OpenRouter, DeepSeek and Hugging Face are played by this script; the phone model is real.
 import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import https from 'node:https'; import { execFileSync } from 'node:child_process'; import { serve } from './serve.mjs';
 const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright');
 const GGUF = process.env.GGUF, PORT = 8200 + (process.pid % 700), BASE = `http://localhost:${PORT}/tsuzuki/`;
@@ -25,7 +25,7 @@ const say = async (p, t, ms = 60000) => {
   await p.fill('.composer textarea', t); await p.click('[aria-label=Send]');
   await p.waitForFunction(() => document.querySelector('.composer .send')?.getAttribute('aria-label') === 'Send', null, { timeout: ms });
 };
-const state = (p) => p.evaluate(() => new Promise((ok) => { const r = indexedDB.open('tsuzuki', 1); r.onsuccess = () => { const out = {}, tx = r.result.transaction(['chats', 'notes', 'settings']); for (const s of ['chats', 'notes', 'settings']) { const q = tx.objectStore(s).getAll(); q.onsuccess = () => (out[s] = q.result); } tx.oncomplete = () => ok(out); }; }));
+const state = (p) => p.evaluate(() => new Promise((ok) => { const r = indexedDB.open('tsuzuki-deepseek', 1); r.onsuccess = () => { const out = {}, tx = r.result.transaction(['chats', 'notes', 'settings']); for (const s of ['chats', 'notes', 'settings']) { const q = tx.objectStore(s).getAll(); q.onsuccess = () => (out[s] = q.result); } tx.oncomplete = () => ok(out); }; }));
 const importModel = async (p) => {
   await p.click('.where'); await p.click('summary:has-text("Another model")');
   const [f] = await Promise.all([p.waitForEvent('filechooser'), p.click('text=Choose a .gguf file')]); await f.setFiles(GGUF);
@@ -77,12 +77,12 @@ const T = {
       const parts = text.match(/[\s\S]{1,40}/g).map((t) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: t } }] }) + '\n\n');
       return r.fulfill({ headers: { ...cors, 'content-type': 'text/event-stream' }, body: ': OPENROUTER PROCESSING\n\n' + parts.join('') + 'data: ' + JSON.stringify({ choices: [{ delta: { content: '' }, finish_reason: 'stop' }], usage: { prompt_tokens: Math.round(JSON.stringify(q.messages).length / 4) } }) + '\n\ndata: [DONE]\n\n' });
     });
-    await p.click('[aria-label=Settings]'); await p.fill('input[type=password]', 'wrong'); await p.click('text=Save and check'); await p.waitForSelector("text=doesn't accept this key");
-    await p.fill('input[type=password]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left'); await p.selectOption('select[aria-label=cloudCtx]', '8192'); await shot(p, 'settings');
+    await p.click('[aria-label=Settings]'); await p.fill('input[aria-label="OpenRouter key"]', 'wrong'); await p.click('text=Save and check'); await p.waitForSelector("text=doesn't accept this key");
+    await p.fill('input[aria-label="OpenRouter key"]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left'); await p.selectOption('select[aria-label=cloudCtx]', '8192'); await shot(p, 'settings');
     // a hand-written phone-only note, and a shared one
     await p.click('[aria-label="Back to chats"]'); await p.click('text=Memory');
     for (const [t, s] of [['PRIVATE rose garden', false], ['I like short answers', true]]) { await p.click('text=Add a note'); await p.fill('textarea.field', t); if (s) await p.click('.sheet .sw'); await p.click('.sheet .primary'); }
-    await p.click('[aria-label="Back to chats"]'); await p.click('.primary'); await p.click('.where'); await p.click('.tabs .cloud'); await p.fill('input[type=search]', 'model a'); await shot(p, 'cloudmodels'); await p.click('.sheet button.row');
+    await p.click('[aria-label="Back to chats"]'); await p.click('.primary'); await p.click('.where'); await p.click('.tabs [data-tab=openrouter]'); await p.fill('input[type=search]', 'model a'); await shot(p, 'cloudmodels'); await p.click('.sheet button.row');
     for (const l of FACTS) await say(p, l);
     await shot(p, 'cloudchat');
     for (let i = 0; i < 24; i++) await say(p, `Question ${i} about the trip, please answer in detail.`);
@@ -99,6 +99,60 @@ const T = {
     assert.ok(p.out.every((r) => r.url.startsWith('https://openrouter.ai/'))); assert.deepEqual(p.bad, []);
     console.log(`cloud: ${asked.length} calls, ${c.parts.length} parts, zero retention asked every time, no phone-only note sent, errors recover`);
   },
+  async deepseek() { // DeepSeek, played by this script, in a chat that also has an OpenRouter key saved
+    const p = await page(); const asked = []; let mode = 'ok';
+    await p.route('https://openrouter.ai/**', async (r) => { // saved, and then never used by this chat
+      const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+      if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
+      if (r.request().url().endsWith('/key')) return r.fulfill({ headers: cors, json: { data: { limit: 5, limit_remaining: 4.5 } } });
+      return r.fulfill({ headers: cors, json: { data: [] } });
+    });
+    await p.route('https://api.deepseek.com/**', async (r) => {
+      const u = r.request().url(), cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+      if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: cors });
+      if (u.endsWith('/user/balance')) return r.request().headers().authorization === 'Bearer sk-ds-test'
+        ? r.fulfill({ headers: cors, json: { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '12.34' }] } })
+        : r.fulfill({ status: 401, headers: cors, json: {} });
+      const q = JSON.parse(r.request().postData()); asked.push(q);
+      if (mode === '402') return r.fulfill({ status: 402, headers: cors, json: { error: { code: 402, message: 'Insufficient Balance' } } });
+      const sys = q.messages[0].content;
+      const text = /take notes on/.test(sys) ? '- Ken lives in Nagoya' : /pick out facts/.test(sys) ? 'ME: Ken Morita lives in Nagoya'
+        : /silhouette picture/.test(sys) ? 'WHO: man\nPOSE: stand\nHOLD: none\nNEAR: none\nPLACE: room\nCAPTION: Ken plans his ride\nADULTS: yes'
+        : '続き **answer** ' + 'with a fair amount of detail in it. '.repeat(40);
+      const head = 'data: ' + JSON.stringify({ choices: [{ delta: { reasoning_content: 'Weighing the question. ' } }] }) + '\n\n'; // the reasoner thinks first
+      const parts = text.match(/[\s\S]{1,40}/g).map((t) => 'data: ' + JSON.stringify({ choices: [{ delta: { content: t } }] }) + '\n\n');
+      return r.fulfill({ headers: { ...cors, 'content-type': 'text/event-stream' }, body: head + parts.join('') + 'data: ' + JSON.stringify({ choices: [{ delta: { content: '' }, finish_reason: 'stop' }], usage: { prompt_tokens: 40, completion_tokens: 30 } }) + '\n\ndata: [DONE]\n\n' });
+    });
+    await p.click('[aria-label=Settings]');
+    await p.fill('input[aria-label="OpenRouter key"]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left');
+    await p.fill('input[aria-label="DeepSeek key"]', 'wrong'); await p.click('text=Save and check'); await p.waitForSelector("text=DeepSeek doesn't accept this key");
+    await p.fill('input[aria-label="DeepSeek key"]', 'sk-ds-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$12.34 left on your DeepSeek balance');
+    assert.equal(await p.locator('text=Only companies that keep nothing').count(), 1, 'the zero-retention switch belongs to OpenRouter alone');
+    await shot(p, 'deepseek-settings');
+    // from here on, nothing may leave the phone except to api.deepseek.com
+    await p.click('[aria-label="Back to chats"]'); p.out.length = 0;
+    await p.click('.primary'); await p.click('.where'); await p.click('.tabs [data-tab=deepseek]');
+    await p.waitForSelector('text=DeepSeek Chat'); await shot(p, 'deepseek-models');
+    await p.click('text=DeepSeek Reasoner'); // the one that thinks first, and sets its own temperature
+    for (const l of FACTS) await say(p, l);
+    const s = await state(p), c = s.chats[0];
+    assert.equal(c.kind, 'cloud'); assert.equal(c.provider, 'deepseek'); assert.equal(c.model.id, 'deepseek-reasoner');
+    assert.ok(asked.length >= FACTS.length, 'every message was answered by DeepSeek');
+    assert.ok(asked.every((q) => q.model === 'deepseek-reasoner' && q.temperature === undefined), 'the reasoner is not told how to sample');
+    assert.ok(asked.every((q) => q.provider === undefined), 'zero retention is OpenRouter\'s own thing and was not sent to DeepSeek');
+    assert.ok(asked.every((q) => q.stream_options?.include_usage === true));
+    // no picture by an image model: DeepSeek draws none, so the button is not offered and the app's own picture stays
+    await p.locator('.acts button:text-is("Picture")').last().click();
+    await p.waitForSelector('.pic svg', { timeout: 60000 });
+    assert.equal(await p.locator('.acts button:text-is("Image model")').count(), 0, 'only an OpenRouter chat is offered an image model');
+    const drawn = (await state(p)).chats[0].parts.flatMap((x) => x.messages).find((m) => m.picture)?.picture;
+    assert.equal(drawn.kind, 'scene', 'the app drew its own picture, and no image model was paid');
+    mode = '402'; await say(p, 'One more'); await p.waitForSelector('text=DeepSeek balance is used up'); mode = 'ok'; await p.click('.err .quiet');
+    await p.waitForFunction(() => !document.querySelector('.err'));
+    assert.ok(p.out.every((r) => r.url.startsWith('https://api.deepseek.com/')), 'a DeepSeek chat reached nowhere else: ' + JSON.stringify(p.out.map((r) => r.url)));
+    assert.deepEqual(p.bad, []);
+    console.log(`deepseek: ${asked.length} calls, all to api.deepseek.com, no temperature on the reasoner, no image model, errors recover`);
+  },
   async picture() { // a silhouette picture for an answer, first through OpenRouter (played by this script), then with the phone model
     const p = await page(); const asked = []; let plan = '';
     const answer = 'The water on Earth goes around and around.\n\n1. **Evaporation:** the sun warms the sea, and water rises as vapor.\n2. **Condensation:** high up it cools and forms clouds.\n3. **Rain:** the drops get heavy and fall, often on mountains.\n4. **Rivers:** they carry the water back to the sea.';
@@ -111,8 +165,8 @@ const T = {
       const text = /silhouette|[Pp]icture/.test(q.messages[0].content) ? plan : answer;
       return r.fulfill({ headers: { ...cors, 'content-type': 'text/event-stream' }, body: 'data: ' + JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n' });
     });
-    await p.click('[aria-label=Settings]'); await p.fill('input[type=password]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left'); await p.click('[aria-label="Back to chats"]');
-    await p.click('.primary'); await p.click('.where'); await p.click('.tabs .cloud'); await p.click('.sheet button.row');
+    await p.click('[aria-label=Settings]'); await p.fill('input[aria-label="OpenRouter key"]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left'); await p.click('[aria-label="Back to chats"]');
+    await p.click('.primary'); await p.click('.where'); await p.click('.tabs [data-tab=openrouter]'); await p.click('.sheet button.row');
     await say(p, 'How does the water cycle work?');
     const press = async (t) => { await p.click(`.acts button:text-is("${t}")`); await p.waitForFunction(() => document.querySelector('.composer .send').getAttribute('aria-label') === 'Send'); };
     // one scene with a person
@@ -172,8 +226,8 @@ const T = {
       asked.push(q); const text = /silhouette/.test(q.messages[0].content) ? plan : 'SECRETNAME took her hand under the lamp, and they kissed in the rain.';
       return r.fulfill({ headers: { ...cors, 'content-type': 'text/event-stream' }, body: 'data: ' + JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n' });
     });
-    await p.click('[aria-label=Settings]'); await p.fill('input[type=password]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left'); await p.click('[aria-label="Back to chats"]');
-    await p.click('.primary'); await p.click('.where'); await p.click('.tabs .cloud'); await p.click('.sheet button.row');
+    await p.click('[aria-label=Settings]'); await p.fill('input[aria-label="OpenRouter key"]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left'); await p.click('[aria-label="Back to chats"]');
+    await p.click('.primary'); await p.click('.where'); await p.click('.tabs [data-tab=openrouter]'); await p.click('.sheet button.row');
     await say(p, 'We are both 35. Go on with the story.');
     const press = async (t) => { await p.click(`.acts button:text-is("${t}")`); await p.waitForFunction(() => document.querySelector('.composer .send').getAttribute('aria-label') === 'Send'); await p.waitForTimeout(200); };
     const last = async () => (await state(p)).chats[0].parts[0].messages.at(-1).picture;
@@ -198,7 +252,7 @@ const T = {
     const n = drawn.length; plan = 'Sorry.'; await pick('Krea 2 Medium'); await p.waitForSelector('text=nothing went to Krea'); assert.equal(drawn.length, n);
     mode = 'ok'; plan = 'WHO: woman\nPOSE: kneel\nHOLD: none\nNEAR: \ud83e\uded6 \ud83c\udf75\nPLACE: room\nCAPTION: Tea\nADULTS: yes'; await press('Draw again'); assert.equal(await p.locator('.why').count(), 0); await p.waitForTimeout(200); await shot(p, 'scene1');
     // a picture from 0.10 or 0.11 has no model's name with it and is FLUX's
-    await pick('FLUX 3 Image Klein'); await p.evaluate(() => new Promise((ok) => { const o = indexedDB.open('tsuzuki'); o.onsuccess = () => { const t = o.result.transaction('chats', 'readwrite'), s = t.objectStore('chats'), g = s.getAll(); g.onsuccess = () => { const c = g.result[0]; delete c.parts[0].messages.at(-1).picture.by; s.put(c, c.id); }; t.oncomplete = () => { o.result.close(); ok(); }; }; })); await p.reload(); await p.waitForSelector('.row'); await p.locator('.withbin button.row').click(); await p.waitForSelector('text=Drawn by FLUX');
+    await pick('FLUX 3 Image Klein'); await p.evaluate(() => new Promise((ok) => { const o = indexedDB.open('tsuzuki-deepseek'); o.onsuccess = () => { const t = o.result.transaction('chats', 'readwrite'), s = t.objectStore('chats'), g = s.getAll(); g.onsuccess = () => { const c = g.result[0]; delete c.parts[0].messages.at(-1).picture.by; s.put(c, c.id); }; t.oncomplete = () => { o.result.close(); ok(); }; }; })); await p.reload(); await p.waitForSelector('.row'); await p.locator('.withbin button.row').click(); await p.waitForSelector('text=Drawn by FLUX');
     await say(p, 'Thank you'); assert.ok(asked.every((q) => q.provider.zdr === true) && !JSON.stringify(asked.at(-1)).includes('base64')); assert.deepEqual(p.bad, []);
     // a phone chat has no such button
     const q = await page(); await q.click('.primary'); await importModel(q); await say(q, 'They kiss.', 90000); await q.click('.acts button:text-is("Picture")'); await q.waitForSelector('.pic svg', { timeout: 60000 });
@@ -218,9 +272,9 @@ const T = {
       if (u.endsWith('/audio/speech')) { spoken.push(JSON.parse(r.request().postData()).input); return r.fulfill({ headers: { ...headers, 'content-type': 'audio/wav' }, body: wav(0.4) }); }
       return r.fulfill({ headers: { ...headers, 'content-type': 'text/event-stream' }, body: 'data: ' + JSON.stringify({ choices: [{ delta: { content: `SECRETWORD answer number ${++n} starts here. And it goes on a little.` }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n' });
     });
-    await p.reload(); await p.click('[aria-label=Settings]'); await p.fill('input[type=password]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left');
+    await p.reload(); await p.click('[aria-label=Settings]'); await p.fill('input[aria-label="OpenRouter key"]', 'sk-or-test'); await p.click('text=Save and check'); await p.waitForSelector('text=$4.50 left');
     await p.selectOption('select[aria-label="Voices in OpenRouter chats"]', 'google/gemini-3.8-flash-tts'); await p.click('[aria-label="Back to chats"]');
-    await p.click('.primary'); await p.click('.where'); await p.click('.tabs .cloud'); await p.click('.sheet button.row'); await p.click('[aria-label="Read answers aloud"]');
+    await p.click('.primary'); await p.click('.where'); await p.click('.tabs [data-tab=openrouter]'); await p.click('.sheet button.row'); await p.click('[aria-label="Read answers aloud"]');
     const times = () => p.evaluate(async () => (await import('./js/voice.js')).voiceTimes()), quiet = async () => { for (let k = 0; k < 100; k++) { await p.waitForTimeout(100); if (await p.evaluate(async () => (await import('./js/voice.js')).speakingId() === null)) return; } throw new Error('it never stops reading'); };
     for (let i = 1; i <= 3; i++) {
       await say(p, `Message ${i}`); await quiet(); const t = await times(); assert.equal(t.length, i); assert.match(t.at(-1), /sound started [0-2]\.\d s/); assert.ok(!/restarted|phone voice/.test(t.at(-1)), t.at(-1));
@@ -237,7 +291,7 @@ const T = {
     console.log('voice: every answer is heard soon, also after the sound was stopped:\n  ' + (await times()).join('\n  '));
   },
   async guard() { // Safari closes the page while a model loads
-    const p = await page(); await p.evaluate(() => localStorage.setItem('tsuzuki-loading', 'Big Model')); await p.reload();
+    const p = await page(); await p.evaluate(() => localStorage.setItem('tsuzuki-deepseek-loading', 'Big Model')); await p.reload();
     await p.waitForSelector('text=The app closed while Big Model was loading'); await p.click('text=See smaller models'); await p.waitForSelector('text=LFM2.5 350M'); await shot(p, 'guard');
     // a draft of a system prompt survives a restart
     await p.click('.sheet .tap.strong'); await p.click('text=Prompts'); await p.click('text=New prompt'); await p.fill('textarea', 'Half a thought'); await p.waitForTimeout(500); await p.reload(); await p.waitForSelector('.big'); await p.click('text=Prompts'); await p.click('text=New prompt');

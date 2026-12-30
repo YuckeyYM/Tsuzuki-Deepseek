@@ -1,7 +1,7 @@
 import * as C from './continuity.js';
 import * as S from './store.js';
 import { render, stripFrontMatter } from './text.js';
-import { PHONE_MODELS, PAINTERS, TOO_BIG, phone, cloud, engineFor, fastBuild } from './engines.js';
+import { PHONE_MODELS, PAINTERS, TOO_BIG, phone, engines, SERVICES, SERVICE_IDS, providerOf, serviceOf, engineFor, fastBuild } from './engines.js';
 import * as M from './memory.js';
 import { reply, carryOn, measure, takeNotes, newSince, notes, planPicture } from './session.js';
 import * as V from './voice.js';
@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.15'; // on every screen. 0.15 goes with tsuzuki-15 in sw.js: raise both together
+const VERSION = '0.16'; // on every screen. 0.16 goes with deepseek-tsuzuki-16 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -46,7 +46,7 @@ function toast(t) { $('toast').textContent = t; $('toast').classList.add('on'); 
 const fail = (e) => { if (e?.name !== 'AbortError') toast(e?.message || String(e)); };
 
 // ------------------------------------------------------------------- state
-const DEFAULTS = { key: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true,
+const DEFAULTS = { key: '', dsKey: '', zdr: true, phoneCtx: 4096, cloudCtx: 32768, gpu: true, last: null, recentCloud: [], draft: null, seeded: false, memory: true,
   speak: false, rate: 1, voiceEn: '', voiceJa: '', voiceOk: false, tts: '', ttsEn: '', ttsJa: '', lock: false, lockKey: '', lockUser: '' };
 let set = { ...DEFAULTS }, chats = [], prompts = [], view = { name: 'home' };
 const jobs = new Map();       // chat id -> { status, text, ac }
@@ -71,6 +71,14 @@ const messages = (c) => c.parts.flatMap((p) => p.messages);
 const opts = (c) => ({ phoneCtx: set.phoneCtx, cloudCtx: set.cloudCtx, gpu: set.gpu,
   temperature: c.kind === 'phone' ? PHONE_MODELS.find((m) => c.model.id.includes(m.repo))?.temp ?? 0.6 : 0.7 });
 
+// Which service a chat runs on: 'phone', or the name of one of SERVICE_IDS. A cloud
+// chat from before there were two services has none of its own and is an OpenRouter one.
+const tabOf = (c) => (c?.kind === 'phone' ? 'phone' : providerOf(c));
+const keyOf = (c) => (providerOf(c) === 'deepseek' ? set.dsKey : set.key);
+const whereOf = (c) => (c.kind === 'phone' ? 'On this phone' : serviceOf(c).name);
+/** The key of a service, kept in the setting and in the engine that uses it. */
+const setKey = (id, k) => { if (id === 'deepseek') set.dsKey = engines.deepseek.key = k; else set.key = engines.openrouter.key = k; };
+
 const STARTERS = [
   ['English conversation partner', 'You are my friendly English conversation partner. Talk with me in natural American English, two or three sentences at a time.\n\nIf my last message has a grammar mistake, first show the corrected sentence in one line. Then answer and ask me one question.'],
   ['Short, clear answers', 'Answer in at most three short sentences. Say so when you are not sure. Do not repeat my question.'],
@@ -82,7 +90,7 @@ const LINES = ['Answer in English.', '日本語で答えてください。', 'Ke
 let paint = () => {};
 function go(name, extra = {}) { V.stopSpeaking(); view = { name, ...extra }; closeSheet(); draw(); }
 // At the bottom, because the iPhone blurs the top edge of the screen.
-const verLine = () => h('p.ver', {}, 'Tsuzuki ' + VERSION);
+const verLine = () => h('p.ver', {}, 'Tsuzuki DeepSeek ' + VERSION);
 /** A new version is ready: show it as soon as nothing can be lost, which is on the list of chats. */
 let newer = false;
 function freshen() {
@@ -124,7 +132,8 @@ const phoneRead = (text, more) => {
 let kokoroJob = null; // { loaded, total, ac } while it downloads
 let voiceLook = null; // draws the voice settings again, for when a download ends
 // A phone chat never sends its text out, not even to be read aloud.
-const cloudReads = (c) => c.kind === 'cloud' && !!set.tts && !!set.key && V.canPlay;
+// The natural voices are OpenRouter's; a DeepSeek chat reads with the phone's voices like a phone chat does.
+const cloudReads = (c) => providerOf(c) === 'openrouter' && c.kind === 'cloud' && !!set.tts && !!set.key && V.canPlay;
 const kokoroReads = (c) => !cloudReads(c) && set.voiceEn.startsWith(KOKORO);
 /** Gets the voice ready while the model still thinks about its answer. */
 function warmVoice(c) {
@@ -181,7 +190,7 @@ function cantOpen() {
   cover.append(h('div.stack', {}, h('p', {}, 'Face ID needs the passkey “Tsuzuki lock” in the Passwords app of this phone. Without it, the only way in is to start again with an empty app.'),
     h('button.primary', { onclick: lockApp }, 'Back'),
     h('button.quiet.danger', { onclick: async () => {
-      if (!confirm('Delete all chats, system prompts, notes and your OpenRouter key from this phone for good? Only a backup file can bring the chats back.')) return;
+      if (!confirm('Delete all chats, system prompts, notes and your keys from this phone for good? Only a backup file can bring the chats back.')) return;
       for (const j of jobs.values()) j.ac.abort();
       chats = [];
       try { await S.wipe(); location.reload(); } catch (e) { note.textContent = "It didn't work: " + (e?.message || e); }
@@ -219,16 +228,16 @@ VIEWS.home = () => {
       crashNote && h('div.err', {}, crashNote, h('button.quiet', { onclick: () => { crashNote = ''; models('phone'); draw(); } }, 'See smaller models')),
       list.length ? group(...list.map((c) => h('div.withbin', {}, row({
         dot: c.kind, title: c.title || 'New chat', onclick: () => go('chat', { id: c.id }),
-        sub: `${c.kind === 'phone' ? 'On this phone' : 'OpenRouter'} · ${c.model?.name || 'no model yet'}${c.parts.length > 1 ? ` · ${c.parts.length} parts` : ''}` }),
+        sub: `${whereOf(c)} · ${c.model?.name || 'no model yet'}${c.parts.length > 1 ? ` · ${c.parts.length} parts` : ''}` }),
         h('button.tap.bin', { ariaLabel: `Delete ${c.title || 'New chat'}`, html: I.bin, onclick: () => deleteChat(c) }))))
-        : h('p.sub', {}, 'Each chat runs either on this phone or through OpenRouter. You choose when you start it. Long chats sum themselves up and carry on.')),
+        : h('p.sub', {}, 'Each chat runs either on this phone, or through OpenRouter or DeepSeek with your own key. You choose when you start it. Long chats sum themselves up and carry on.')),
     h('div.composer', {}, h('button.primary', { onclick: () => startChat() }, 'New chat')));
 };
 
 async function startChat(prompt) {
   const last = set.last || { kind: 'phone', model: null };
   const p = prompt || prompts.find((x) => x.id === last.promptId);
-  const c = { id: C.newId(), title: '', kind: last.kind, model: last.model, system: p?.text || '', promptId: p?.id || null, promptName: p?.name || '', parts: [C.newPart()], noMemory: !set.memory, created: Date.now(), updated: Date.now() };
+  const c = { id: C.newId(), title: '', kind: last.kind, provider: last.kind === 'cloud' ? (last.provider || 'openrouter') : undefined, model: last.model, system: p?.text || '', promptId: p?.id || null, promptName: p?.name || '', parts: [C.newPart()], noMemory: !set.memory, created: Date.now(), updated: Date.now() };
   if (c.kind === 'phone' && c.model && !(await phone.downloaded().catch(() => [])).some((m) => m.url === c.model.id)) c.model = null;
   chats.push(c);
   go('chat', { id: c.id });
@@ -278,12 +287,12 @@ VIEWS.chat = () => {
   const submit = () => {
     mic?.cancel();
     const t = box.value.trim(); if (!t || jobs.has(c.id)) return;
-    if (!c.model) { models(c.kind, c); return; }
-    if (c.kind === 'cloud' && !set.key) { go('settings'); toast('Add your OpenRouter key first.'); return; }
+    if (!c.model) { models(tabOf(c), c); return; }
+    if (c.kind === 'cloud' && !keyOf(c)) { go('settings'); toast(`Add your ${serviceOf(c).name} key first.`); return; }
     V.stopSpeaking(); box.value = c.unsent = ''; grow();
     part(c).messages.push({ id: C.newId(), role: 'user', content: t, at: Date.now() });
     if (!c.title) c.title = t.replace(/\s+/g, ' ').slice(0, 48);
-    set.last = { kind: c.kind, model: c.model, promptId: c.promptId }; saveSet();
+    set.last = { kind: c.kind, provider: c.provider, model: c.model, promptId: c.promptId }; saveSet();
     c.error = null; saveChat(c); answer(c); full(true);
   };
   const act = (t, fn, on) => h('button' + (on ? '.on' : ''), { onclick: fn }, t);
@@ -313,7 +322,7 @@ VIEWS.chat = () => {
         s && act('Save picture', () => savePicture(m.picture)),
         !jobs.has(c.id) && act('Draw again', () => { makePicture(c, m, how); full(true); }),
         !jobs.has(c.id) && act(how === 'scene' ? 'As steps' : by ? 'Built-in picture' : 'As a scene', () => { makePicture(c, m, how === 'scene' ? 'steps' : 'scene'); full(true); }),
-        !jobs.has(c.id) && c.kind === 'cloud' && how !== 'steps' && act('Image model', () => askPainter((k) => { makePicture(c, m, k); full(true); })),
+        !jobs.has(c.id) && providerOf(c) === 'openrouter' && how !== 'steps' && act('Image model', () => askPainter((k) => { makePicture(c, m, k); full(true); })),
         act('Remove', () => { m.picture = null; notDrawn.delete(m.id); saveChat(c); full(); })),
         notDrawn.has(m.id) && h('p.sub.why', { role: 'status' }, `${notDrawn.get(m.id)} ${by ? 'This is the earlier one. Tap Built-in picture to have the app draw it.' : "This is the app's own picture."}`),
         by && h('details.told', {}, h('summary', {}, `Drawn by ${by.name}${m.picture.cost > 0 ? ` for $${(+m.picture.cost).toFixed(3)}` : ''}`), h('p.sub', {}, `What ${by.who} got: ${String(m.picture.told || '').slice(0, 600)}`))].filter(Boolean));
@@ -335,14 +344,14 @@ VIEWS.chat = () => {
     top.textContent = c.title || 'New chat';
     const fresh = !messages(c).length;
     where.replaceChildren(
-      h('button.where.' + c.kind, { onclick: () => models(c.kind, c) }, icon(c.kind),
-        h('span.main', {}, h('b', {}, c.kind === 'phone' ? 'On this phone' : 'OpenRouter: this chat leaves your phone'), h('span', {}, c.model?.name || 'Choose a model')), h('span', {}, 'Change')),
+      h('button.where.' + c.kind, { onclick: () => models(tabOf(c), c) }, icon(c.kind),
+        h('span.main', {}, h('b', {}, c.kind === 'phone' ? 'On this phone' : `${serviceOf(c).name}: this chat leaves your phone`), h('span', {}, c.model?.name || 'Choose a model')), h('span', {}, 'Change')),
       h('button.promptrow', { onclick: () => (c.system ? go('edit', { chat: c.id }) : pickPrompt(c)) }, h('span.main', {}, c.system ? `System prompt: ${c.promptName || c.system}` : 'Add a system prompt'), h('span.sub', {}, c.system ? 'Edit' : 'Choose')));
     const ms = messages(c), lastM = ms[ms.length - 1];
     const nodes = c.parts.flatMap((p, i) => [i ? joint(p, i) : null, ...p.messages.map((m) => bubble(m, m === lastM))]);
     if (c.noted?.length && !job) nodes.push(h('div.noted', {}, h('b', {}, 'Noted'), ...c.noted.map((x) => h('span', {}, noteText(x.note))),
       h('button.tap', { onclick: async () => { for (const x of c.noted) await undoNote(x); c.noted = null; saveChat(c); full(); toast('Forgotten'); } }, 'Undo')));
-    if (fresh) nodes.push(h('p.sub', {}, c.kind === 'phone' ? 'Everything you write here, summaries included, stays on this phone.' : 'What you write here goes to OpenRouter and the company that runs the model.'));
+    if (fresh) nodes.push(h('p.sub', {}, c.kind === 'phone' ? 'Everything you write here, summaries included, stays on this phone.' : `What you write here goes to ${serviceOf(c).name} and the company that runs the model.`));
     live = job ? h('div.msg.assistant', {}, h('div.bub'), V.speakingId() === job.mid && h('div.acts', {}, act('Stop reading', () => V.stopSpeaking(), true))) : null;
     if (job) nodes.push(live, h('div.status'));
     if (!job && c.error) nodes.push(h('div.err', { role: 'alert' }, c.error, lastM?.role === 'user' ? h('button.quiet', { onclick: () => { c.error = null; answer(c); full(true); } }, 'Try again') : null));
@@ -389,14 +398,17 @@ function leave(c) {
   if (!messages(c).length && !c.unsent) { chats = chats.filter((x) => x !== c); S.del('chats', c.id); } else {
     saveChat(c);
     // Only with a model that is awake already: starting one just for this would waste battery.
-    if (!jobs.has(c.id) && newSince(c) >= 1 && messages(c).length > 1 && (c.kind === 'cloud' ? set.key : phone.isReady(c, opts(c)))) {
+    if (!jobs.has(c.id) && newSince(c) >= 1 && messages(c).length > 1 && (c.kind === 'cloud' ? keyOf(c) : phone.isReady(c, opts(c)))) {
       queue = queue.then(async () => { try { await engineFor(c).ready(c, opts(c)); await remember(c, 1); } catch { /* next time */ } });
     }
   }
   go('home');
 }
 
-const GUARD = 'tsuzuki-loading';
+const GUARD = 'tsuzuki-deepseek-loading';
+// The first visit loads once more so the app gets its headers. Its own name: a
+// phone that also has Tsuzuki must not read that app's first visit as this one's.
+const AGAIN = 'tsuzuki-deepseek-again';
 let crashNote = '', voiceNote = '';
 function answer(c) {
   if (jobs.has(c.id)) return;
@@ -463,8 +475,8 @@ function askPainter(go) {
 }
 function makePicture(c, m, how = 'scene') {
   if (jobs.has(c.id)) return;
-  if (!c.model) return models(c.kind, c);
-  if (c.kind === 'cloud' && !set.key) { go('settings'); toast('Add your OpenRouter key first.'); return; }
+  if (!c.model) return models(tabOf(c), c);
+  if (c.kind === 'cloud' && !keyOf(c)) { go('settings'); toast(`Add your ${serviceOf(c).name} key first.`); return; }
   const job = { status: 'Planning the picture…', text: '', ac: new AbortController() }; jobs.set(c.id, job);
   queue = queue.then(async () => {
     try {
@@ -513,7 +525,7 @@ function chatMenu(c, done) {
       });
     } }),
     row({ title: 'See what the model gets', sub: 'The system prompt, the notes and the recent messages, exactly as they are sent', onclick: () => seePrompt(c) }),
-    row({ title: 'Take notes from this chat', sub: c.kind === 'phone' ? 'They stay on this phone' : 'OpenRouter chats can read them',
+    row({ title: 'Take notes from this chat', sub: c.kind === 'phone' ? 'They stay on this phone' : 'Chats that leave the phone can read them',
       right: h('input.sw', { type: 'checkbox', role: 'switch', checked: !c.noMemory, ariaLabel: 'Take notes from this chat', onchange: (e) => { c.noMemory = !e.target.checked; for (const p of c.parts) p.noteIds = null; saveChat(c); } }) }),
     row({ title: 'Choose another system prompt', onclick: () => pickPrompt(c) }),
     V.canListen && row({ title: 'Voice typing language', sub: c.voiceLang ? '' : `Follows the chat. Now: ${heardLang(c) === 'ja-JP' ? '日本語' : 'English'}`,
@@ -533,12 +545,12 @@ function seePrompt(c) {
 // ------------------------------------------------------------------ memory
 VIEWS.memory = () => {
   const list = (layer) => notes.filter((n) => n.layer === layer).sort((a, b) => b.updated - a.updated);
-  const item = (n) => row({ dot: n.cloudOk ? 'cloud' : 'phone', title: n.topic || n.text, sub: (n.topic ? n.text + ' · ' : '') + (n.cloudOk ? 'All chats can read this' : 'Phone chats only'), onclick: () => editNote(n) });
+  const item = (n) => row({ dot: n.cloudOk ? 'cloud' : 'phone', title: n.topic || n.text, sub: (n.topic ? n.text + ' · ' : '') + (n.cloudOk ? 'Any chat can read this' : 'Phone chats only'), onclick: () => editNote(n) });
   const me = list('me'), topics = list('topic');
   return h('div.view', {},
     h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => go('home') }), h('h1'), h('span.tap')),
     h('div.scroll', {}, h('h2.big', {}, 'Memory'),
-      h('p.sub', {}, 'New chats start with these notes. What a phone chat teaches the app stays in phone chats and is never sent to OpenRouter.'), h('br'),
+      h('p.sub', {}, 'New chats start with these notes. What a phone chat teaches the app stays in phone chats and is never sent to a model service.'), h('br'),
       lab('About you'), me.length ? group(...me.map(item)) : h('p.lab', {}, 'Nothing yet.'),
       lab('Going on now'), topics.length ? group(...topics.map(item)) : h('p.lab', {}, 'Nothing yet.'),
       h('br'), group(row({ title: 'Take notes by itself', sub: 'After a few messages, by the model of that chat', right: h('input.sw', { type: 'checkbox', role: 'switch', checked: set.memory, ariaLabel: 'Take notes by itself', onchange: (e) => { set.memory = e.target.checked; saveSet(); } }) }))),
@@ -548,9 +560,9 @@ function editNote(n) {
   const text = h('textarea.field', { value: n?.text || '', ariaLabel: 'Note', placeholder: 'For example: I prefer short answers.' });
   const topic = h('input.field', { value: n?.topic || '', ariaLabel: 'Topic', placeholder: 'Topic, if it is something going on now (optional)' });
   const learned = n?.from === 'phone';
-  const share = h('input.sw', { type: 'checkbox', role: 'switch', checked: !!n?.cloudOk, disabled: learned, ariaLabel: 'OpenRouter chats may read this' });
+  const share = h('input.sw', { type: 'checkbox', role: 'switch', checked: !!n?.cloudOk, disabled: learned, ariaLabel: 'Chats that leave the phone may read this' });
   sheet(n ? 'Note' : 'New note', h('div.stack', {}, text, topic,
-    group(row({ title: 'OpenRouter chats may read this', sub: learned ? 'This came from a phone chat, so it stays on this phone.' : 'Off means only phone chats read it.', right: share })),
+    group(row({ title: 'Chats that leave the phone may read this', sub: learned ? 'This came from a phone chat, so it stays on this phone.' : 'Off means only phone chats read it.', right: share })),
     h('button.primary', { onclick: async () => {
       const t = text.value.trim(); if (!t) return toast('Write something first.');
       const x = n || { id: C.newId(), from: 'you' };
@@ -639,16 +651,19 @@ VIEWS.edit = () => {
 };
 
 // ------------------------------------------------------------------ models
-async function models(kind, c) {
+/** `tab` is 'phone' or the name of a service. A chat can change tab only while it has no messages. */
+async function models(tab, c) {
   const fresh = !c || !messages(c).length;
-  const choose = (k, m) => {
+  const choose = (t, m) => {
     if (!c) return;
-    c.kind = k; c.model = m; c.fill = 0; c.cal = 1; c.error = null; if (messages(c).length) saveChat(c); closeSheet(); draw();
+    c.kind = t === 'phone' ? 'phone' : 'cloud';
+    c.provider = t === 'phone' ? undefined : t;
+    c.model = m; c.fill = 0; c.cal = 1; c.error = null; if (messages(c).length) saveChat(c); closeSheet(); draw();
   };
   const body = h('div');
-  const tabs = h('div.tabs', {}, ...['phone', 'cloud'].map((k) => h('button.' + k, { ariaPressed: String(k === kind), disabled: !fresh && k !== kind, onclick: () => models(k, c) }, k === 'phone' ? 'On this phone' : 'OpenRouter')));
+  const tabs = h('div.tabs', {}, ...['phone', ...SERVICE_IDS].map((t) => h('button.' + (t === 'phone' ? 'phone' : 'cloud'), { 'data-tab': t, ariaPressed: String(t === tab), disabled: !fresh && t !== tab, onclick: () => models(t, c) }, t === 'phone' ? 'On this phone' : SERVICES[t].name)));
   sheet(c ? 'Choose a model' : 'Models', body, tabs);
-  if (kind === 'phone') await phoneList(body, c, choose, fresh); else await cloudList(body, c, choose, fresh);
+  if (tab === 'phone') await phoneList(body, c, choose, fresh); else await cloudList(body, c, choose, tab);
 }
 
 async function phoneList(body, c, choose, fresh) {
@@ -694,14 +709,15 @@ async function phoneList(body, c, choose, fresh) {
       h('button.quiet', { onclick: async () => { const [f] = await chooseFiles('.gguf,application/octet-stream'); if (!f) return; try { toast('Copying the file…'); await phone.importFile(f); again(); } catch (e) { fail(e); } } }, 'Choose a .gguf file'))));
 }
 
-async function cloudList(body, c, choose) {
-  if (!set.key) { body.replaceChildren(h('div.stack', {}, h('p', {}, 'OpenRouter needs your own key. You add it once, in Settings.'), h('button.primary', { onclick: () => go('settings') }, 'Open Settings'))); return; }
+async function cloudList(body, c, choose, id) {
+  const svc = SERVICES[id], key = id === 'deepseek' ? set.dsKey : set.key;
+  if (!key) { body.replaceChildren(h('div.stack', {}, h('p', {}, `${svc.name} needs your own key. You add it once, in Settings.`), h('button.primary', { onclick: () => go('settings') }, 'Open Settings'))); return; }
   body.replaceChildren(h('p.sub', {}, 'Getting the list of models…'));
-  let list; try { list = await cloud.models(); } catch (e) { body.replaceChildren(h('p', {}, e.message || "I couldn't reach OpenRouter.")); return; }
+  let list; try { list = await engines[id].models(); } catch (e) { body.replaceChildren(h('p', {}, e.message || `I couldn't reach ${svc.name}.`)); return; }
   const out = h('div');
   const q = h('input.field', { type: 'search', placeholder: 'Search models', ariaLabel: 'Search models', autocapitalize: 'off', oninput: () => show() });
-  const price = (m) => (m.inPrice || m.outPrice ? `$${+m.inPrice.toFixed(2)} in, $${+m.outPrice.toFixed(2)} out per million tokens` : 'Free');
-  const item = (m) => row({ dot: 'cloud', title: m.name, sub: price(m), onclick: c && (() => { set.recentCloud = [m.id, ...set.recentCloud.filter((x) => x !== m.id)].slice(0, 6); saveSet(); choose('cloud', { id: m.id, name: m.name, ctx: m.ctx }); }) });
+  const price = (m) => m.note || (m.inPrice || m.outPrice ? `$${+m.inPrice.toFixed(2)} in, $${+m.outPrice.toFixed(2)} out per million tokens` : 'Free');
+  const item = (m) => row({ dot: 'cloud', title: m.name, sub: price(m), onclick: c && (() => { set.recentCloud = [m.id, ...set.recentCloud.filter((x) => x !== m.id)].slice(0, 6); saveSet(); choose(id, { id: m.id, name: m.name, ctx: m.ctx, max: m.max, think: m.think }); }) });
   const show = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
     const recent = words.length ? [] : set.recentCloud.map((id) => list.find((m) => m.id === id)).filter(Boolean);
@@ -713,17 +729,26 @@ async function cloudList(body, c, choose) {
 
 // ---------------------------------------------------------------- settings
 VIEWS.settings = () => {
-  const key = h('input.field', { type: 'password', value: set.key, placeholder: 'sk-or-…', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, ariaLabel: 'OpenRouter key' });
-  const note = h('p.sub', { role: 'status' }, set.key ? 'A key is saved on this phone.' : 'No key yet.');
-  const saveKey = async () => {
-    const k = key.value.trim(); note.textContent = 'Checking…';
-    if (!k) { set.key = cloud.key = ''; await saveSet(); note.textContent = 'The key is gone from this phone.'; return; }
-    try { const r = await cloud.checkKey(k); set.key = cloud.key = k; await saveSet(); S.askToKeep();
-      note.textContent = 'The key works.' + (r.left != null ? ` $${(+r.left).toFixed(2)} left on its limit.` : r.limit == null ? ' It has no spending limit. You can set one on OpenRouter.' : ''); }
-    catch (e) { note.textContent = e.message; }
-  };
   const pick = (k, vals, fmt) => h('select', { ariaLabel: k, onchange: (e) => { set[k] = +e.target.value; saveSet(); } }, ...vals.map((v) => h('option', { value: v, selected: v === set[k] }, fmt(v))));
   const flip = (k, fn) => h('input.sw', { type: 'checkbox', role: 'switch', checked: set[k], ariaLabel: k, onchange: (e) => { set[k] = e.target.checked; fn?.(); saveSet(); } });
+  /** One service's key: the field, a way to paste it, a check, and what the service answered. */
+  const keyBlock = (id) => {
+    const svc = SERVICES[id], saved = id === 'deepseek' ? set.dsKey : set.key;
+    const key = h('input.field', { type: 'password', value: saved, placeholder: svc.placeholder, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, ariaLabel: `${svc.name} key` });
+    const note = h('p.sub', { role: 'status' }, saved ? 'A key is saved on this phone.' : 'No key yet.');
+    const saveKey = async () => {
+      const k = key.value.trim(); note.textContent = 'Checking…';
+      if (!k) { setKey(id, ''); await saveSet(); note.textContent = 'The key is gone from this phone.'; return; }
+      try { const r = await engines[id].checkKey(k); setKey(id, k); await saveSet(); S.askToKeep(); note.textContent = r.note; }
+      catch (e) { note.textContent = e.message; }
+    };
+    const rows = [h('div.row-body.stack', {}, key,
+      h('button.quiet', { onclick: () => navigator.clipboard.readText().then((s) => { key.value = s.trim(); saveKey(); }, () => toast('Safari did not allow pasting.')) }, 'Paste my key'),
+      h('button.primary', { onclick: saveKey }, 'Save and check'), note)];
+    // Zero data retention is OpenRouter's own switch. DeepSeek has nothing like it, so the app offers none there.
+    if (svc.zdr) rows.push(row({ title: 'Only companies that keep nothing', sub: 'Uses zero data retention. Some models are not offered this way.', right: flip('zdr', () => { engines.openrouter.zdr = set.zdr; }) }));
+    return [lab(svc.name), h('div.group', {}, ...rows)];
+  };
   const backup = async () => {
     const f = new File([JSON.stringify(await S.exportAll())], `tsuzuki-${new Date().toISOString().slice(0, 10)}.json`, { type: 'application/json' });
     if (navigator.canShare?.({ files: [f] })) return navigator.share({ files: [f] }).catch(fail);
@@ -743,11 +768,9 @@ VIEWS.settings = () => {
   return h('div.view', {},
     h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => go('home') }), h('h1'), h('span.tap')),
     h('div.scroll', {}, h('h2.big', {}, 'Settings'),
-      lab('OpenRouter'), h('div.group', {}, h('div.row-body.stack', {}, key,
-        h('button.quiet', { onclick: () => navigator.clipboard.readText().then((s) => { key.value = s.trim(); saveKey(); }, () => toast('Safari did not allow pasting.')) }, 'Paste my key'),
-        h('button.primary', { onclick: saveKey }, 'Save and check'), note),
-        row({ title: 'Only companies that keep nothing', sub: 'Uses zero data retention. Some models are not offered this way.', right: flip('zdr', () => { cloud.zdr = set.zdr; }) }),
-        row({ title: 'Sum up after', sub: 'Every message resends the chat, so a smaller number costs less.', right: pick('cloudCtx', [8192, 16384, 32768, 65536, 131072], (v) => Math.round(v / 1000) + 'k tokens') })),
+      ...keyBlock('openrouter'), ...keyBlock('deepseek'),
+      lab('Cloud chats'), group(
+        row({ title: 'Sum up after', sub: 'Every message resends the chat, so a smaller number costs less. Both services share this.', right: pick('cloudCtx', [8192, 16384, 32768, 65536, 131072], (v) => Math.round(v / 1000) + 'k tokens') })),
       lab('On this phone'), group(
         row({ title: 'Models', sub: 'Download or delete', onclick: () => models('phone') }),
         row({ title: 'Memory for each chat', sub: 'More memory means fewer summaries. If the app closes by itself, make it smaller.', right: pick('phoneCtx', [2048, 4096, 8192], (v) => Math.round(v / 1000) + 'k tokens') }),
@@ -847,7 +870,7 @@ function cloudVoiceSettings() {
       m && row({ title: 'English voice', right: voice('ttsEn', 'OpenRouter English voice') }),
       m && row({ title: 'Japanese voice', right: voice('ttsJa', 'OpenRouter Japanese voice') }),
       m && row({ title: 'Try this voice', sub: 'Costs a fraction of a cent.', onclick: tryIt })),
-    h('p.sub.vnote', {}, "With an OpenRouter voice, the answer's text goes to OpenRouter and the company behind the voice, and each reading is paid from your OpenRouter credit. Listening again to the same answer is free while the app stays open. Phone chats always use the phone voices."
+    h('p.sub.vnote', {}, "With an OpenRouter voice, the answer's text goes to OpenRouter and the company behind the voice, and each reading is paid from your OpenRouter credit. Listening again to the same answer is free while the app stays open. Phone chats, and DeepSeek chats, always use the phone voices."
       + (set.zdr ? ' Only companies that keep nothing are used, as set above, so some voices may not work.' : '')));
   };
   V.cloudVoices().then(fill, (e) => box.replaceChildren(lab('Voice in OpenRouter chats'), h('p.sub.vnote', {}, (e.message || "I couldn't get the voices.") + ' Open Settings again to retry.')));
@@ -859,7 +882,7 @@ async function loadAll() {
   set = { ...DEFAULTS, ...(await S.get('settings', 'main')) };
   [chats, prompts] = [await S.all('chats'), await S.all('prompts')];
   notes.splice(0, notes.length, ...(await S.all('notes')));
-  cloud.key = set.key; cloud.zdr = set.zdr;
+  engines.openrouter.key = set.key; engines.openrouter.zdr = set.zdr; engines.deepseek.key = set.dsKey;
   if (!set.seeded) {
     for (const [name, text] of STARTERS) { const p = { id: C.newId(), name, text }; await savePrompt(p); prompts.push(p); }
     set.seeded = true; await saveSet();
@@ -874,8 +897,8 @@ async function start() {
       // An app on the home screen can stay open for days, so it also looks when it comes back to the front.
       addEventListener('visibilitychange', () => { if (!document.hidden) { reg.update().catch(() => {}); freshen(); } });
       // The first visit has no worker yet. Load once more so the app gets its headers.
-      if (!window.crossOriginIsolated && !sessionStorage.getItem('again')) {
-        await navigator.serviceWorker.ready; sessionStorage.setItem('again', '1'); location.reload();
+      if (!window.crossOriginIsolated && !sessionStorage.getItem(AGAIN)) {
+        await navigator.serviceWorker.ready; sessionStorage.setItem(AGAIN, '1'); location.reload();
         await new Promise((r) => setTimeout(r, 3000)); // a browser may ignore the reload: then start as it is, not with an empty screen
       }
     } catch { /* works without it, only slower and not offline */ }

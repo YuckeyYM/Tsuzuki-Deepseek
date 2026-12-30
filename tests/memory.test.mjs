@@ -30,7 +30,7 @@ test('nothing from a phone chat or phone note reaches the cloud engine in a whol
   assert.ok(sent.length >= 2); assert.ok(!sent.join().includes('SECRET'), 'leak');
   assert.ok(!JSON.stringify(C.buildMessages(c)).includes('SECRET'));
   assert.deepEqual(notes.map((n) => n.cloudOk), [false, true]);
-  await assert.rejects(new cloud.constructor().chat(p, { messages: [] }), /never goes to OpenRouter/);
+  await assert.rejects(new cloud.constructor().chat(p, { messages: [] }), /never goes to a model service/);
 });
 test('made-up notes are thrown away, true ones are kept', () => {
   const said = 'I live in Nagoya and I have two cats. I am looking for a new bicycle under 900 dollars.';

@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { cloud, PAINTERS } from '../js/engines.js';
+import { cloud, engines, PAINTERS } from '../js/engines.js';
 const chat = { kind: 'cloud', model: { id: 'maker/model-a' } }; let sent = [], answer;
 globalThis.fetch = async (url, o) => { sent.push([url, JSON.parse(o.body)]); return answer; };
 const res = (status, j) => ({ ok: status < 300, status, json: async () => j }); cloud.key = 'sk-or-test';
@@ -10,7 +10,8 @@ test('asks for one small picture from the one company that was named, and never 
   const [url, b] = sent[0]; assert.equal(url, 'https://openrouter.ai/api/v1/images'); assert.equal(b.model, PAINTERS.flux.id); assert.equal(b.resolution, '768'); assert.equal(b.prompt, 'a scene');
   assert.deepEqual(b.provider, { only: ['black-forest-labs'], allow_fallbacks: false, data_collection: 'deny' });
   assert.deepEqual(Object.keys(b).sort(), ['aspect_ratio', 'model', 'output_format', 'prompt', 'provider', 'resolution', 'response_format']);
-  sent = []; await assert.rejects(cloud.image(chat, 'x', 'constructor'), /don't know/); await assert.rejects(cloud.image({ kind: 'phone' }, 'x', 'flux'), /never goes to OpenRouter/); assert.equal(sent.length, 0);
+  sent = []; await assert.rejects(cloud.image(chat, 'x', 'constructor'), /don't know/); await assert.rejects(cloud.image({ kind: 'phone' }, 'x', 'flux'), /never goes to a model service/); assert.equal(sent.length, 0);
+  await assert.rejects(engines.deepseek.image({ kind: 'cloud', provider: 'deepseek' }, 'x', 'flux'), /draws no pictures/); assert.equal(sent.length, 0);
 });
 test('says plainly why there is no picture', async () => {
   for (const [r, re] of [[res(400, { error: { message: 'Request Moderated' } }), /refused/], [res(200, { error: { message: 'Content flagged by safety system' } }), /refused/], [res(404, { error: { message: 'No endpoint found' } }), /to your account.*OpenRouter says: “No endpoint found”.*All other models/], [res(404, { error: { message: 'Blocked by your Safety Retention settings' } }), /to your account.*Safety Retention/], [res(404, null), /gave no reason \(error 404\)/], [res(400, { error: { message: 'aspect_ratio is not supported' } }), /didn't draw.*aspect_ratio is not supported/], [res(402, { error: { message: 'x' } }), /credit/],

@@ -1,5 +1,7 @@
 // Everything the app remembers lives in this phone's own browser storage.
-const DB = 'tsuzuki', STORES = ['chats', 'prompts', 'notes', 'settings'];
+// The name is its own, because a phone that has both Tsuzuki and this one keeps
+// them on the same address, and two apps must not share one database.
+const DB = 'tsuzuki-deepseek', STORES = ['chats', 'prompts', 'notes', 'settings'];
 let dbp;
 const open = () => (dbp ||= new Promise((ok, no) => {
   const r = indexedDB.open(DB, 1);
@@ -28,7 +30,7 @@ export async function askToKeep() {
   try { return (await navigator.storage.persisted()) || (await navigator.storage.persist()); } catch { return false; }
 }
 
-/** A backup never holds the OpenRouter key. */
+/** A backup never holds a key of either service. The marker stays "tsuzuki", so a backup file moves between this app and Tsuzuki. */
 export async function exportAll() {
   return { app: 'tsuzuki', version: 1, saved: new Date().toISOString(), chats: await all('chats'), prompts: await all('prompts'), notes: await all('notes') };
 }
@@ -36,9 +38,11 @@ export async function importAll(data) {
   if (data?.app !== 'tsuzuki' || !Array.isArray(data.chats) || !Array.isArray(data.prompts)) throw new Error('That is not a Tsuzuki backup file.');
   const okChat = (c) => typeof c?.id === 'string' && Array.isArray(c.parts) && c.parts.length &&
     c.parts.every((p) => Array.isArray(p.messages) && Array.isArray(p.carry) && Array.isArray(p.quotes)) && ['phone', 'cloud'].includes(c.kind);
-  const chats = data.chats.filter(okChat), prompts = data.prompts.filter((p) => typeof p?.id === 'string' && typeof p.text === 'string');
+  // A chat from Tsuzuki carries no service of its own; it is an OpenRouter chat, and stays one.
+  const chats = data.chats.filter(okChat).map((c) => (c.kind === 'cloud' && c.provider === 'deepseek' ? { ...c, provider: 'deepseek' } : { ...c, provider: undefined }));
+  const prompts = data.prompts.filter((p) => typeof p?.id === 'string' && typeof p.text === 'string');
   for (const c of chats) await put('chats', c.id, c);
-  // A note may go to OpenRouter only when the file says so in so many words.
+  // A note may go to a model service only when the file says so in so many words.
   const notes = (Array.isArray(data.notes) ? data.notes : []).filter((n) => typeof n?.id === 'string' && typeof n.text === 'string' && ['me', 'topic'].includes(n.layer))
     .map((n) => ({ ...n, topic: String(n.topic || ''), cloudOk: n.cloudOk === true && n.from !== 'phone' }));
   for (const p of prompts) await put('prompts', p.id, p);

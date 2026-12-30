@@ -19,14 +19,13 @@ function phone(saved = {}) {
 }
 const ENGINE = ['vendor/wllama/index.min.js', 'vendor/wllama/wllama.wasm', 'vendor/wllama-2/index.min.js', 'vendor/wllama-2/single.wasm'];
 
-test('the update from 0.13 keeps the phone models working with no internet', async () => {
-  const p = phone({ 'tsuzuki-13': ['js/app.js', ...ENGINE], 'kokoro-runtime-1.2.1': ['vendor/kokoro-1.2.1/kokoro.web.js'] });
+test('another app on the same address keeps its saved files, and an older copy of this one goes', async () => {
+  const p = phone({ 'tsuzuki-15': ['js/app.js'], 'deepseek-tsuzuki-15': ['js/app.js'], 'kokoro-runtime-1.2.1': ['vendor/kokoro-1.2.1/kokoro.web.js'] });
   await p.update(); p.net.up = false;
-  assert.ok(!p.boxes.has('tsuzuki-13'));
-  for (const f of ENGINE) assert.equal(await p.get(f), 'old ' + f);
-  assert.equal(await p.get('vendor/kokoro-1.2.1/kokoro.web.js'), 'old vendor/kokoro-1.2.1/kokoro.web.js');
+  assert.ok(p.boxes.has('tsuzuki-15'), 'Tsuzuki itself is not touched');
+  assert.ok(!p.boxes.has('deepseek-tsuzuki-15'), 'an older copy of this app goes');
+  assert.equal(await p.get('vendor/kokoro-1.2.1/kokoro.web.js'), 'old vendor/kokoro-1.2.1/kokoro.web.js', 'the downloaded voice is shared');
   assert.equal(await p.get('js/app.js'), 'new', 'the app itself is the new one');
-  assert.deepEqual(p.net.asked, []);
 });
 test('the program of the phone models is saved apart from the app, after its first use', async () => {
   const p = phone(); await p.update();

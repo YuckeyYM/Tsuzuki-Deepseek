@@ -1,9 +1,36 @@
-// The two places a model can run. A chat belongs to one of them for good:
+// The places a model can run. A chat belongs to one of them for good:
 //   phone  a small model inside this app; no network at all while chatting
-//   cloud  OpenRouter, with the person's own key
-// Everything a chat asks of a model, summaries included, goes through
-// engineFor(chat), so a phone chat can't reach OpenRouter.
+//   cloud  a model service, with the person's own key: OpenRouter or DeepSeek
+// A cloud chat also carries which service it uses (chat.provider). Everything a
+// chat asks of a model, summaries included, goes through engineFor(chat), so a
+// phone chat can't reach a service and one service can't reach the other.
 import { estimateTokens } from './continuity.js';
+
+/** The two model services. Both take the same shape of request; what differs is where they are, how a key is checked, and what they can do besides answer. */
+export const SERVICES = {
+  openrouter: {
+    name: 'OpenRouter', base: 'https://openrouter.ai/api/v1', placeholder: 'sk-or-…',
+    // OpenRouter can be asked to pass a chat only to companies that keep nothing.
+    zdr: true,
+    // How each service wants to be told to include the token counts in a stream.
+    usage: { include: true },
+  },
+  deepseek: {
+    name: 'DeepSeek', base: 'https://api.deepseek.com', placeholder: 'sk-…',
+    // DeepSeek has no such switch, so the app offers none and says so rather than pretend.
+    zdr: false,
+    usage: { stream_options: { include_usage: true } },
+  },
+};
+export const SERVICE_IDS = Object.keys(SERVICES);
+
+/** What DeepSeek offers. Its own list of models doesn't say how much memory each has, so that is written here and the app doesn't ask. */
+export const DEEPSEEK_MODELS = [
+  { id: 'deepseek-chat', name: 'DeepSeek Chat', ctx: 131072, max: 8192,
+    note: 'Answers straight away, in many languages. The one to start with.' },
+  { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', ctx: 131072, max: 32768, think: true,
+    note: 'Thinks before it answers, so it is slower. Good for hard questions. It sets its own temperature.' },
+];
 
 export const PHONE_MODELS = [
   { repo: 'LiquidAI/LFM2.5-350M-GGUF', name: 'LFM2.5 350M', size: 229e6, temp: 0.2,
@@ -14,7 +41,7 @@ export const PHONE_MODELS = [
     note: 'Made for Japanese. Safari may close the app when it loads, so try this one last.' },
 ];
 export const TOO_BIG = 1.1e9;
-/** The image models that can draw a scene in place of the app, each from the one company named here. Prices and policies as OpenRouter showed them on December 27, 2026. */
+/** The image models that can draw a scene in place of the app, each from the one company named here. Prices and policies as OpenRouter showed them on December 27, 2026. OpenRouter only: DeepSeek draws no pictures, so a DeepSeek chat keeps the app's own silhouettes. */
 export const PAINTERS = {
   krea: { name: 'Krea', full: 'Krea 2 Medium', id: 'krea/krea-2-medium', maker: 'krea', size: { resolution: '1K' }, price: 0.03, who: 'Krea', keeps: 'Krea in the United States gets the description. OpenRouter lists it as keeping nothing and not training on it.', good: 'Made for illustrations.' },
   qwen: { name: 'Qwen', full: 'Qwen Image 3', id: 'qwen/qwen-image-3', maker: 'alibaba', size: { resolution: '1K' }, price: 0.03, who: 'Alibaba Cloud', keeps: "Alibaba Cloud in Singapore gets the description. It keeps it for 30 days, but doesn't train on it.", good: '' },
@@ -22,7 +49,6 @@ export const PAINTERS = {
 };
 
 const HF = 'https://huggingface.co';
-const OR = 'https://openrouter.ai/api/v1';
 const clean = (s) => String(s).trim();
 
 /** Where a text starts to repeat itself for the third time, or 0. */
@@ -191,9 +217,18 @@ class CloudEngine {
   kind = 'cloud';
   key = ''; zdr = true; #models = null; #ctx = 32768; #cal = 1;
 
+  /** `id` is one of SERVICE_IDS. An older chat with no service of its own is an OpenRouter chat. */
+  constructor(id) { this.id = Object.hasOwn(SERVICES, id) ? id : 'openrouter'; }
+  get service() { return SERVICES[this.id]; }
+
   async models() {
     if (this.#models) return this.#models;
-    const r = await fetch(OR + '/models', { credentials: 'omit' });
+    // DeepSeek's own list doesn't say how much memory each model has, and the app needs that
+    // more than it needs to be up to date, so the list is written in and no key is sent for it.
+    if (this.id === 'deepseek') return (this.#models = DEEPSEEK_MODELS.map((m) => ({ ...m })));
+    let r;
+    try { r = await fetch(this.service.base + '/models', { credentials: 'omit' }); }
+    catch { throw new Error("I couldn't reach OpenRouter. Check your internet connection."); }
     if (!r.ok) throw new Error(`OpenRouter answered with error ${r.status}.`);
     this.#models = (await r.json()).data
       .filter((m) => !m.architecture?.output_modalities || m.architecture.output_modalities.includes('text'))
@@ -201,19 +236,27 @@ class CloudEngine {
         inPrice: +m.pricing?.prompt * 1e6 || 0, outPrice: +m.pricing?.completion * 1e6 || 0 }));
     return this.#models;
   }
+
+  /** Checks a key and says, in the service's own terms, what is left on it. */
   async checkKey(key) {
+    const who = this.service.name;
     let r;
-    try { r = await fetch(OR + '/key', { credentials: 'omit', headers: { Authorization: 'Bearer ' + clean(key) } }); }
-    catch { throw new Error("I couldn't reach OpenRouter. Check your internet connection."); }
-    if (r.status === 401 || r.status === 403) throw new Error("OpenRouter doesn't accept this key. Copy it again, from the start to the end.");
-    if (!r.ok) throw new Error(`OpenRouter answered with error ${r.status}.`);
-    const d = (await r.json()).data || {};
-    return { limit: d.limit ?? null, left: d.limit_remaining ?? null };
+    try { r = await fetch(this.service.base + (this.id === 'deepseek' ? '/user/balance' : '/key'), { credentials: 'omit', headers: { Authorization: 'Bearer ' + clean(key) } }); }
+    catch { throw new Error(`I couldn't reach ${who}. Check your internet connection.`); }
+    if (r.status === 401 || r.status === 403) throw new Error(`${who} doesn't accept this key. Copy it again, from the start to the end.`);
+    if (!r.ok) throw new Error(`${who} answered with error ${r.status}.`);
+    const j = await r.json().catch(() => null);
+    if (this.id === 'deepseek') {
+      const b = j?.balance_infos?.find((x) => x.currency === 'USD') || j?.balance_infos?.[0], left = b ? +b.total_balance : NaN;
+      return { note: Number.isFinite(left) ? `The key works. $${left.toFixed(2)} left on your DeepSeek balance.` : 'The key works, but DeepSeek did not say how much is left on it.' };
+    }
+    const d = j?.data || {}, left = d.limit_remaining;
+    return { note: 'The key works.' + (left != null ? ` $${(+left).toFixed(2)} left on its limit.` : d.limit == null ? ' It has no spending limit. You can set one on OpenRouter.' : '') };
   }
 
   isReady() { return true; }
   async ready(chat, opts) {
-    if (!this.key) throw new Error('Add your OpenRouter key in Settings first.');
+    if (!this.key) throw new Error(`Add your ${this.service.name} key in Settings first.`);
     // Sum up early on purpose: every message resends the whole chat, which costs money.
     this.#ctx = Math.min(chat.model.ctx || 8192, opts.cloudCtx);
     this.#cal = chat.cal || 1;
@@ -223,14 +266,17 @@ class CloudEngine {
   count = async (text) => Math.ceil(estimateTokens(text) * this.#cal);
 
   async chat(chat, { messages, maxTokens, temperature, signal, onText = () => {}, onThinking = () => {} }) {
-    if (chat.kind !== 'cloud') throw new Error('A phone chat never goes to OpenRouter.');
-    const body = { model: chat.model.id, messages, stream: true, temperature, max_tokens: maxTokens, usage: { include: true } };
-    if (this.zdr) body.provider = { zdr: true, data_collection: 'deny' };
+    if (chat.kind !== 'cloud') throw new Error('A phone chat never goes to a model service.');
+    if (this.id !== providerOf(chat)) throw new Error(`This chat runs on ${SERVICES[providerOf(chat)].name}, not on ${this.service.name}.`);
+    const body = { model: chat.model.id, messages, stream: true, max_tokens: maxTokens, ...this.service.usage };
+    // DeepSeek Reasoner decides for itself how it samples, and says so when it is told otherwise.
+    if (!chat.model.think) body.temperature = temperature;
+    if (this.service.zdr && this.zdr) body.provider = { zdr: true, data_collection: 'deny' };
     let r;
     try {
-      r = await fetch(OR + '/chat/completions', { method: 'POST', signal, credentials: 'omit',
+      r = await fetch(this.service.base + '/chat/completions', { method: 'POST', signal, credentials: 'omit',
         headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    } catch (e) { if (e.name === 'AbortError') throw e; throw new Error("I couldn't reach OpenRouter. Your message is saved, so you can try again."); }
+    } catch (e) { if (e.name === 'AbortError') throw e; throw new Error(`I couldn't reach ${this.service.name}. Your message is saved, so you can try again.`); }
     if (!r.ok) throw this.#explain(r.status, await r.json().catch(() => null));
 
     let text = '', finish = null, usage = null, buf = '';
@@ -242,7 +288,8 @@ class CloudEngine {
       if (j.error) throw this.#explain(j.error.code, j);
       const c = j.choices?.[0];
       if (c?.error) throw this.#explain(c.error.code, { error: c.error });
-      if (c?.delta?.reasoning || c?.delta?.reasoning_details?.length) onThinking();
+      // OpenRouter writes the thinking as `reasoning`, DeepSeek as `reasoning_content`.
+      if (c?.delta?.reasoning || c?.delta?.reasoning_content || c?.delta?.reasoning_details?.length) onThinking();
       if (c?.delta?.content) { text += c.delta.content; onText(text); }
       finish = c?.finish_reason || finish;
       usage = j.usage || usage;
@@ -262,11 +309,12 @@ class CloudEngine {
   async image(chat, prompt, by, { signal } = {}) {
     if (!Object.hasOwn(PAINTERS, by)) throw new Error("I don't know this image model.");
     const { name, id, maker, size } = PAINTERS[by];
-    if (chat.kind !== 'cloud') throw new Error('A phone chat never goes to OpenRouter.');
+    if (chat.kind !== 'cloud') throw new Error('A phone chat never goes to a model service.');
+    if (this.id !== 'openrouter') throw new Error(`${this.service.name} draws no pictures. This chat keeps the app's own silhouettes.`);
     if (!this.key) throw new Error('Add your OpenRouter key in Settings first.');
     let r;
     try {
-      r = await fetch(OR + '/images', { method: 'POST', signal, credentials: 'omit', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' },
+      r = await fetch(this.service.base + '/images', { method: 'POST', signal, credentials: 'omit', headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' },
         // zero retention is not asked for: two of the three companies keep requests, and the app says so before it sends anything
         body: JSON.stringify({ model: id, prompt, aspect_ratio: '4:3', ...size, provider: { only: [maker], allow_fallbacks: false, data_collection: 'deny' } }) });
     } catch (e) { if (e.name === 'AbortError') throw e; throw new Error(`I couldn't reach ${name}. Check your internet connection.`); }
@@ -286,21 +334,28 @@ class CloudEngine {
     return t.length > 180 ? t.slice(0, 180).trimEnd() + '…' : t;
   }
   #explain(status, j) {
-    const m = String(j?.error?.message || '').slice(0, 200);
-    if (status === 401) return new Error("OpenRouter doesn't accept your key. Check it in Settings.");
-    if (status === 402) return new Error('Your OpenRouter credit or key limit is used up. ' + m);
-    if (status === 429) return new Error('OpenRouter is busy or limits this model right now. Try again in a minute.');
-    if (status === 404 && this.zdr) return new Error('No provider that keeps nothing offers this model. Pick another model, or turn that setting off in Settings.');
+    const m = String(j?.error?.message || '').slice(0, 200), who = this.service.name;
+    if (status === 401) return new Error(`${who} doesn't accept your key. Check it in Settings.`);
+    if (status === 402) return new Error(this.id === 'deepseek' ? 'Your DeepSeek balance is used up. Top it up on platform.deepseek.com. ' + m : 'Your OpenRouter credit or key limit is used up. ' + m);
+    if (status === 429) return new Error(`${who} is busy or limits this model right now. Try again in a minute.`);
+    if (status === 404 && this.service.zdr && this.zdr) return new Error('No provider that keeps nothing offers this model. Pick another model, or turn that setting off in Settings.');
     if (status === 400 && /context|too long|maximum/i.test(m)) { const e = new Error(m); e.overflow = true; return e; }
-    return new Error(`OpenRouter error ${status}. ${m}`);
+    return new Error(`${who} error ${status}. ${m}`);
   }
 }
 
 export const phone = new PhoneEngine();
-export const cloud = new CloudEngine();
+/** One engine for each service. `cloud` stays the name of the OpenRouter one, which older code and chats use. */
+export const engines = Object.fromEntries(SERVICE_IDS.map((id) => [id, new CloudEngine(id)]));
+export const cloud = engines.openrouter;
+
+/** Which service a chat runs on. A chat from before the second service existed has none of its own. */
+export const providerOf = (chat) => (chat?.kind === 'cloud' && chat.provider === 'deepseek' ? 'deepseek' : 'openrouter');
+/** The service of a cloud chat, for the screen: its name and where it is. */
+export const serviceOf = (chat) => SERVICES[providerOf(chat)];
 
 export function engineFor(chat) {
   if (chat.kind === 'phone') return phone;
-  if (chat.kind === 'cloud') return cloud;
+  if (chat.kind === 'cloud') return engines[providerOf(chat)];
   throw new Error('Unknown kind of chat');
 }

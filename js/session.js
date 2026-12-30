@@ -2,7 +2,7 @@
 import * as C from './continuity.js';
 import * as M from './memory.js';
 import * as P from './picture.js';
-import { engineFor, PAINTERS } from './engines.js';
+import { engineFor, providerOf, PAINTERS } from './engines.js';
 
 const part = (chat) => chat.parts[chat.parts.length - 1];
 
@@ -61,7 +61,8 @@ export async function measure(chat) {
 
 /** Plans a silhouette picture for one answer: its most iconic moment with a person, or `steps`. The chat's own model does it, so a phone chat stays on the phone. With `by` an image model on OpenRouter draws it; if that fails, the error carries the same moment as the app's own `scene`. */
 export async function planPicture(chat, m, opts, { signal, status = () => {}, steps = false, by = '' } = {}) {
-  if (by && chat.kind !== 'cloud') throw new Error('A phone chat never goes to OpenRouter.');
+  if (by && chat.kind !== 'cloud') throw new Error('A phone chat never goes to a model service.');
+  if (by && providerOf(chat) !== 'openrouter') throw new Error('Only an OpenRouter chat can use an image model.');
   await P.load();
   const before = (l) => l.slice(0, l.indexOf(m) + 1);
   const e = engineFor(chat), cloudy = chat.kind === 'cloud', all = chat.parts.flatMap((p) => p.messages);
@@ -114,7 +115,7 @@ export async function reply(chat, opts, hooks, signal, id = C.newId()) {
     const before = await C.countMessages(messages, async (t) => C.estimateTokens(t));
     const r = await e.chat(chat, {
       messages, signal, temperature: opts.temperature ?? 0.7,
-      maxTokens: chat.kind === 'cloud' ? 4096 : C.replyRoom(e.ctx()), onText: hooks.text, onThinking: hooks.thinking,
+      maxTokens: chat.kind === 'cloud' ? (chat.model.max || 4096) : C.replyRoom(e.ctx()), onText: hooks.text, onThinking: hooks.thinking,
     });
     // Learn how many tokens this model really uses, so the next estimate is closer.
     if (chat.kind === 'cloud' && r.usage?.prompt_tokens > 50) chat.cal = Math.min(2.5, Math.max(0.5, r.usage.prompt_tokens / before));

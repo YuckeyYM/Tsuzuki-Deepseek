@@ -45,7 +45,7 @@ export async function remove() {
 }
 
 // ---------------------------------------------------------------- speaking
-export const GUARD = 'tsuzuki-kokoro'; // still there at the next start = Safari closed the app while the voice was loading
+export const GUARD = 'tsuzuki-deepseek-kokoro'; // still there at the next start = Safari closed the app while the voice was loading. Its own name, so Tsuzuki's own start isn't read as this one's
 const PATIENCE = 45000; // then the phone's voice takes over
 let worker = null, n = 0, idle = 0, late = 0;
 const waiting = new Map();
