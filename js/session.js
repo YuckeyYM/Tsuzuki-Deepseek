@@ -74,7 +74,12 @@ export async function planPicture(chat, m, opts, { signal, status = () => {}, st
   let text = m.content;
   const room = cloudy ? 3000 : Math.floor(e.ctx() * 0.45);
   while ((await e.count(text)) > room) text = text.slice(0, Math.floor(text.length * 0.8)); // the start says what it is about
-  const messages = steps ? P.askFor(question, text, !cloudy) : P.askScene(question, text, chat.system, !!by);
+  // How old the people are is often said once, early, and never again, so the model that answers ADULTS is
+  // shown the messages before this answer as well, not this answer alone. Every one of them is already
+  // inside the twelve messages the app checks for a minor just above, so a story that hints at one still
+  // sets `young` whatever the model answers; the window can only add grown-up evidence, never remove it.
+  const story = before(all).slice(-7, -1).map((x) => `${x.role === 'user' ? 'You' : 'The model'}: ${String(x.content).slice(0, 300)}`).join('\n');
+  const messages = steps ? P.askFor(question, text, !cloudy) : P.askScene(text, chat.system, !!by, story);
   let plan = null;
   for (let go = 0; go < 2 && !plan; go++) { // models that think first need the room
     const r = await e.chat(chat, { messages, maxTokens: cloudy ? 3000 : 160, temperature: go || m.picture ? 0.8 : 0.3, signal });

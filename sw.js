@@ -4,7 +4,7 @@
 // Tsuzuki, they live on the same address, and each one deletes the caches it made when it
 // updates. With the same prefix they would delete each other's. The voice and the phone
 // models keep their own names on purpose, so a download serves whichever app asks for it.
-const V = 'deepseek-tsuzuki-20';
+const V = 'deepseek-tsuzuki-21';
 const OURS = 'deepseek-tsuzuki-';
 const KOKORO = 'kokoro-runtime-1.2.1'; // the downloaded voice's program stays here when the app gets a new version
 const WLLAMA = 'wllama-runtime-4.1.0-2.3.7'; // so does the program of the phone models. Change this name when a file in vendor/wllama or vendor/wllama-2 changes

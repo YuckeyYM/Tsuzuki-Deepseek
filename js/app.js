@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.20'; // on every screen. 0.20 goes with deepseek-tsuzuki-20 in sw.js: raise both together
+const VERSION = '0.21'; // on every screen. 0.21 goes with deepseek-tsuzuki-21 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -326,7 +326,7 @@ VIEWS.chat = () => {
         act('Remove', () => { m.picture = null; notDrawn.delete(m.id); saveChat(c); full(); })),
         notDrawn.has(m.id) && h('p.sub.why', { role: 'status' }, `${notDrawn.get(m.id)} ${by ? 'This is the earlier one. Tap Built-in picture to have the app draw it.' : "This is the app's own picture."}`),
         // Say why a kiss or a hug came out as two people talking, instead of leaving it a mystery.
-        m.picture.held && h('p.sub.why', { role: 'status' }, `The two were going to ${m.picture.held === 'hands' ? 'hold hands' : m.picture.held}, but ${m.picture.young ? "this chat's own words hint that someone may be under 18" : 'nothing here says everyone is 18 or older'}, so they stand a step apart and talk.`),
+        m.picture.held && h('p.sub.why', { role: 'status' }, `The two were going to ${m.picture.held === 'hands' ? 'hold hands' : m.picture.held}, but ${m.picture.young ? "this chat's own words hint that someone may be under 18" : 'nothing in this chat says everyone is 18 or older'}, so they stand a step apart and talk.`),
         by && h('details.told', {}, h('summary', {}, `Drawn by ${by.name}${m.picture.cost > 0 ? ` for $${(+m.picture.cost).toFixed(3)}` : ''}`),
           h('p.sub', {}, `What ${by.who} got: ${String(m.picture.told || '').slice(0, 600)}`),
           m.picture.adults !== undefined && h('p.sub', {}, `The chat's model answered ADULTS: ${m.picture.adults || '(nothing)'}`))].filter(Boolean));

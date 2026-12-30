@@ -42,16 +42,23 @@ test('a number counts as an age only where a measure does not', () => {
   for (const t of ['a sixteenth-century painting', 'twelve years of work', 'Keiko is 32 years old', '彼女は35歳']) assert.ok(!P.mayBeYoung(t), t);
 });
 test('the age question asks for what shows a grown-up, and takes no for an answer when unsure', () => {
-  const asked = (flux) => P.askScene('', 'x', '', flux)[0].content;
+  const asked = (flux) => P.askScene('x', '', flux)[0].content;
   const line = (c) => c.match(/^ADULTS:[^\n]*/m)[0];
   for (const flux of [false, true]) {
     assert.match(line(asked(flux)), /18 or older/);
     assert.match(line(asked(flux)), /a husband or a wife, a parent, a job/);
-    assert.match(line(asked(flux)), /Say no if anyone in it might be younger/);
+    assert.match(line(asked(flux)), /Say no if anyone in the story might be younger/);
     assert.match(line(asked(flux)), /say no when you cannot tell/);
-    assert.match(asked(flux), /ADULTS is about everyone the text mentions/);
+    assert.match(asked(flux), /ADULTS is about everyone the story mentions, here and in the chat before/);
   }
   assert.equal(line(asked(false)).includes('DRAW'), false, 'the line ends at the newline');
+});
+test('the age question reads the chat before the answer, not the answer alone', () => {
+  const user = (story, role = '') => P.askScene('the answer', role, false, story)[1].content;
+  // The story comes before the text it is about, so the model reads the ages in the order they were told.
+  assert.match(user('You: She is my wife of ten years'), /The chat so far, oldest first:\nYou: She is my wife of ten years\n\nText:\nthe answer/);
+  assert.match(user('The model: the room was warm', 'Who is who: a woman'), /^Who is who:\nWho is who: a woman\n\nThe chat so far, oldest first:\nThe model: the room was warm\n\nText:/);
+  assert.ok(user('').indexOf('The chat so far') < 0, 'a first answer has no chat before it, and no empty block');
 });
 test('without a readable plan the app looks for words itself', () => {
   assert.equal(P.readScene('I am sorry.', false), null); assert.equal(P.readScene('POSE: naked', false), null);
@@ -59,7 +66,7 @@ test('without a readable plan the app looks for words itself', () => {
   assert.equal(P.sceneFromText('彼は海まで走った。').pose, 'run'); assert.equal(P.sceneFromText('彼は海まで走った。').who[0], 'man');
 });
 test('every pose with every place draws inside the picture', () => {
-  const poses = P.askScene('', 'x', '')[0].content.match(/POSE for (?:one|two)[^\n]*/g).join(' ').match(/[a-z]+(?= \()/g), places = P.askScene('', 'x', '')[0].content.match(/\nPLACE: none[^\n]*/)[0].match(/[a-z]+(?= \()/g);
+  const poses = P.askScene('x', '')[0].content.match(/POSE for (?:one|two)[^\n]*/g).join(' ').match(/[a-z]+(?= \()/g), places = P.askScene('x', '')[0].content.match(/\nPLACE: none[^\n]*/)[0].match(/[a-z]+(?= \()/g);
   assert.ok(poses.length > 32); assert.equal(places.length, 13);
   for (const pose of poses) for (const who of [['woman', 'man'], ['man', 'man'], ['woman', 'woman']]) for (const [i, place] of places.entries()) {
     const s = P.draw({ kind: 'scene', who, pose, hold: [null, '2602', '1f48d', '1f37e'][i % 4], near: [[], ['1f375'], ['1f415', '1f697'], ['1f375', '1f37d']][i % 4].filter(Boolean), place, title: 'x' }, 2);
