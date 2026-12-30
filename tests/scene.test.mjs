@@ -54,6 +54,15 @@ test('the age question asks for what shows a grown-up, and takes no for an answe
   }
   assert.equal(line(asked(false)).includes('DRAW'), false, 'the line ends at the newline');
 });
+test('the planner reads the whole answer where the model has the memory for it', () => {
+  assert.equal(P.roomFor(131072, true), 32000, 'a wide memory reads the whole answer');
+  assert.equal(P.roomFor(32768, true), 19937);
+  assert.equal(P.roomFor(8192, true), 3000, 'a narrow model keeps the room it had');
+  assert.equal(P.roomFor(4096, false), Math.floor(4096 * 0.45), 'a phone chat plans its own picture, unchanged');
+  // The setup goes whole to such a model too, and is still held back from a runaway one.
+  assert.equal(P.askScene('x', 'y'.repeat(6000), false)[1].content.match(/y+/)[0].length, 6000);
+  assert.equal(P.askScene('x', 'y'.repeat(9000), false)[1].content.match(/y+/)[0].length, 8000);
+});
 test('the age question reads the chat before the answer, not the answer alone', () => {
   const user = (story, role = '') => P.askScene('the answer', role, false, story)[1].content;
   // The story comes before the text it is about, so the model reads the ages in the order they were told.
