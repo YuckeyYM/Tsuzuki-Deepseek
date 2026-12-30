@@ -34,6 +34,18 @@ test('nothing romantic unless everyone is clearly grown up', () => {
   for (const t of ['They kiss under the moon.', 'She hugs him, both are 40.', 'They walk, holding hands.', '二人はキスをした。']) { assert.equal(P.sceneFromText(t).pose, 'talk', t); assert.ok(P.sceneFromText(t).held, t); }
   assert.equal(P.readScene(say({ ADULTS: 'no' }), false).title, '', 'no caption about a kiss that is not drawn'); assert.equal(P.readScene(say({ CAPTION: 'They have sex' }), false).title, '');
 });
+test('the age question asks for what shows a grown-up, and takes no for an answer when unsure', () => {
+  const asked = (flux) => P.askScene('', 'x', '', flux)[0].content;
+  const line = (c) => c.match(/^ADULTS:[^\n]*/m)[0];
+  for (const flux of [false, true]) {
+    assert.match(line(asked(flux)), /18 or older/);
+    assert.match(line(asked(flux)), /a husband or a wife, a parent, a job/);
+    assert.match(line(asked(flux)), /Say no if anyone in it might be younger/);
+    assert.match(line(asked(flux)), /say no when you cannot tell/);
+    assert.match(asked(flux), /ADULTS is about everyone the text mentions/);
+  }
+  assert.equal(line(asked(false)).includes('DRAW'), false, 'the line ends at the newline');
+});
 test('without a readable plan the app looks for words itself', () => {
   assert.equal(P.readScene('I am sorry.', false), null); assert.equal(P.readScene('POSE: naked', false), null);
   const p = P.sceneFromText('She pours the coffee in the kitchen.'); assert.deepEqual([p.who, p.pose, p.place], [['woman'], 'pour', 'kitchen']);

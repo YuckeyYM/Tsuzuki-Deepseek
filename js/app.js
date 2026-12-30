@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.18'; // on every screen. 0.18 goes with deepseek-tsuzuki-18 in sw.js: raise both together
+const VERSION = '0.19'; // on every screen. 0.19 goes with deepseek-tsuzuki-19 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
