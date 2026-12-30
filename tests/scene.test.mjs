@@ -34,6 +34,13 @@ test('nothing romantic unless everyone is clearly grown up', () => {
   for (const t of ['They kiss under the moon.', 'She hugs him, both are 40.', 'They walk, holding hands.', '二人はキスをした。']) { assert.equal(P.sceneFromText(t).pose, 'talk', t); assert.ok(P.sceneFromText(t).held, t); }
   assert.equal(P.readScene(say({ ADULTS: 'no' }), false).title, '', 'no caption about a kiss that is not drawn'); assert.equal(P.readScene(say({ CAPTION: 'They have sex' }), false).title, '');
 });
+test('a number counts as an age only where a measure does not', () => {
+  for (const t of ['She is 16.', 'He is 13', 'They are 14 and 15.', 'He just turned 13!', 'she is only 15', 'Mia is 17.']) assert.ok(P.mayBeYoung(t), t);
+  for (const t of ["The cost is 12 dollars.", "It is 12 o'clock.", 'The room is 10 metres wide.', 'It is 14 degrees outside.', 'He was 13 in that game.', 'It is 17 centimetres long.', 'there are twelve eggs', 'They are 15 years together', 'It is 10 minutes away', 'It is 11 pm', 'The recipe needs 12 eggs.', 'She is 3rd in line.']) assert.ok(!P.mayBeYoung(t), t);
+  // A spelled-out age reads the same with the words in front of it or without.
+  for (const t of ['a sixteen-year-old', 'a twelve year old', 'She is sixteen years old.', '彼女は16歳']) assert.ok(P.mayBeYoung(t), t);
+  for (const t of ['a sixteenth-century painting', 'twelve years of work', 'Keiko is 32 years old', '彼女は35歳']) assert.ok(!P.mayBeYoung(t), t);
+});
 test('the age question asks for what shows a grown-up, and takes no for an answer when unsure', () => {
   const asked = (flux) => P.askScene('', 'x', '', flux)[0].content;
   const line = (c) => c.match(/^ADULTS:[^\n]*/m)[0];
