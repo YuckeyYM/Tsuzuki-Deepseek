@@ -81,8 +81,23 @@ test('nothing a model or a backup writes gets into the drawing as markup', () =>
   assert.equal(P.draw({ kind: 'scene', pose: 'constructor', who: [], near: 5 }), ''); assert.ok(P.draw({ kind: 'scene', pose: 'stand' }));
 });
 
+test('a caption and a sentence for an artist are used only when they say the moment that was chosen', () => {
+  const own = 'a woman, kneeling on the floor, tea at a low table, with teapot and teacup without handle, a room by day';
+  const one = (draw) => P.readFlux(say({ WHO: 'woman', POSE: 'kneel', HOLD: '🫖', NEAR: '🍵', PLACE: 'room', DRAW: draw }), false);
+  // A sentence of its own is sent as it is when it says the same moment as the lines it came with.
+  const good = one('A woman kneels on the floor by a low table with a teapot');
+  assert.equal(good.told, 'A woman kneels on the floor by a low table with a teapot'); assert.equal(good.drift, undefined);
+  // Otherwise the app's own sentence from those lines is sent, and the model's is kept back for the app to show.
+  for (const said of ['A woman and a man kiss by a window', 'A woman kneels on the floor in the rain', 'A woman hugs a teapot on the floor']) {
+    const f = one(said); assert.equal(f.told, own, said); assert.equal(f.drift, said, said);
+  }
+  // A caption that names a kiss or a hug the pose is not about would sit under a picture of something else.
+  assert.equal(P.readScene(say({ POSE: 'talk', CAPTION: 'Their first kiss' }), false).title, '');
+  assert.equal(P.readScene(say({ POSE: 'kiss', CAPTION: 'Their first kiss' }), false).title, 'Their first kiss');
+  assert.equal(P.readScene(say({ POSE: 'talk', CAPTION: 'They talk by the river' }), false).title, 'They talk by the river');
+});
 test('FLUX gets one decent sentence, and the kiss only when everyone is grown up', () => {
-  const draw = 'A woman and a man kiss under a street lamp in the rain, his hand on her cheek', flux = (o, young = false) => P.readFlux(say({ DRAW: draw, ...o }), young);
+  const draw = 'A woman and a man kiss under a lamp, his hand on her cheek', flux = (o, young = false) => P.readFlux(say({ DRAW: draw, ...o }), young);
   const ok = flux({}); assert.equal(ok.told, draw); assert.match(ok.prompt, /Everyone is an adult and fully dressed/); assert.ok(ok.prompt.endsWith(draw));
   for (const bad of [flux({ ADULTS: 'no' }), flux({ ADULTS: '' }), flux({}, true)]) { assert.ok(!/kiss|hug|cheek|adult/i.test(bad.prompt), bad.prompt); assert.match(bad.told, /a step apart and talk/); assert.equal(bad.scene.title, ''); }
   for (const pose of ['hug', 'hands']) assert.match(flux({ POSE: pose, ADULTS: 'no' }).told, /talk/);

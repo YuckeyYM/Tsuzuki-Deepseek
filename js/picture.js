@@ -95,7 +95,8 @@ export const sceneFromText = (text) => S.sceneFromText(text, things);
 /** The moment for an image model: {scene, told, prompt}, or null when the model's lines can't be read. Then nothing is sent. */
 export function readFlux(text, young) {
   const scene = readScene(text, young); if (!scene) return null;
-  const [told, prompt] = S.describe(text, scene, young, (k) => shapes[k][2].split(',')[0]); return { scene, told, prompt };
+  const [told, prompt, drift] = S.describe(text, scene, young, (k) => shapes[k][2].split(',')[0]);
+  return { scene, told, prompt, ...(drift ? { drift } : {}) };
 }
 
 // --------------------------------------------------------------- reading the plan

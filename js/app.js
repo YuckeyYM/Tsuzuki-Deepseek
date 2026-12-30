@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.22'; // on every screen. 0.22 goes with deepseek-tsuzuki-22 in sw.js: raise both together
+const VERSION = '0.23'; // on every screen. 0.23 goes with deepseek-tsuzuki-23 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -329,6 +329,8 @@ VIEWS.chat = () => {
         m.picture.held && h('p.sub.why', { role: 'status' }, `The two were going to ${m.picture.held === 'hands' ? 'hold hands' : m.picture.held}, but ${m.picture.young ? "this chat's own words hint that someone may be under 18" : 'nothing in this chat says everyone is 18 or older'}, so they stand a step apart and talk.`),
         by && h('details.told', {}, h('summary', {}, `Drawn by ${by.name}${m.picture.cost > 0 ? ` for $${(+m.picture.cost).toFixed(3)}` : ''}`),
           h('p.sub', {}, `What ${by.who} got: ${String(m.picture.told || '').slice(0, 600)}`),
+          // The model's own sentence is only used when it says the same moment as the lines it came with.
+          m.picture.drift && h('p.sub', {}, `Its own sentence was not sent, because it named a different moment: ${String(m.picture.drift).slice(0, 300)}`),
           m.picture.adults !== undefined && h('p.sub', {}, `The chat's model answered ADULTS: ${m.picture.adults || '(nothing)'}`))].filter(Boolean));
     };
     if (P.ready()) fill(); else P.load().then(() => { fill(); if (nearEnd) log.scrollTop = log.scrollHeight; }, fail);

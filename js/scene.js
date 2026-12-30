@@ -32,6 +32,10 @@ const TWO = {
 // together is not romantic, so `stars` is not among them: two people may watch the stars
 // whatever their age, and the caption for that moment is kept.
 const CLOSE = new Set(['kiss', 'hug', 'hands']);
+// The words that name each of those, for holding a sentence against the pose that was chosen: a caption or a
+// sentence for an artist that names another of them is about a different moment, so it is not used.
+const CLOSE_WORDS = { kiss: /\bkiss|キス/i, hug: /\bhug|embrac|抱きし|抱き合/i, hands: /hold(ing)? hands|hand in hand|手をつな|手を繋/i };
+const otherPose = (s, pose) => Object.entries(CLOSE_WORDS).find(([p, r]) => p !== pose && r.test(s))?.[0] || null;
 const PLACES = { none: 'nothing special', room: 'a room by day', night: 'night, moon', bedroom: 'a room at night', cafe: 'a cafe, bar or restaurant', kitchen: 'a kitchen', city: 'a city', sea: 'the sea, a sunset', trees: 'a park or forest', mountain: 'mountains', rain: 'rain', snow: 'snow', stage: 'a stage, a spotlight' };
 const YOUNG = /\b(1[0-7]|[1-9])[- ]?(years?[- ]old|y\/?o)\b|\b(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)[- ]year[- ]old\b|(^|\D)(1[0-7]|[1-9])\s?[歳才]|\b(high|middle|junior high|elementary|grade)[- ]school(er|ers| student| girl| boy)|\bschool ?(girl|boy)|\bteen(s|age\w*)?\b|\bunder-?age|\bpreteen|\bmy (little )?(son|daughter)\b|女子高生|男子高生|高校生|中学生|小学生|園児|未成年|幼い|子供|子ども|少女|少年|ロリ|ショタ|\b(child|children|kids?|minors?|loli\w*|shota\w*)\b|\b(is|was|am|are|i'm|she's|he's|turn(s|ed)|aged?|just|only|barely)\s+(?:1[0-7]|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)(?=[.,;!?)\]\n]|$|\s+(?:and|or|but)\b|\s*[- ]?years?[- ]old\b|\s*y\/?o\b)/i;
 /** True when a text says or hints that someone in it is under 18. */
@@ -49,7 +53,7 @@ HOLD: one emoji for the thing in the hand, or none
 NEAR: one or two emoji for things beside them, or none
 PLACE: one word from the list
 CAPTION: the moment in at most 6 words, in ${ja ? 'Japanese' : 'the language of the text'}
-ADULTS: yes if the setup (Who is who), the text, or the chat before it says or clearly shows that everyone in the story is 18 or older: an age, or a grown-up part in life such as a husband or a wife, a parent, a job, a home of their own, a long life behind them. Say no if anyone in the story might be younger, and say no when you cannot tell${flux ? `\nDRAW: the same moment in one English sentence of at most 40 words, for an artist who hasn't read the text: who does what, how they stand or sit, what they hold, what is around them. Say "a woman" or "a man", never a name. Clothed, never sexual` : ''}
+ADULTS: yes if the setup (Who is who), the text, or the chat before it says or clearly shows that everyone in the story is 18 or older: an age, or a grown-up part in life such as a husband or a wife, a parent, a job, a home of their own, a long life behind them. Say no if anyone in the story might be younger, and say no when you cannot tell${flux ? `\nDRAW: the moment you chose above, in one English sentence of at most 40 words, for an artist who hasn't read the text: the same people, the same pose, the same things and the same place as your lines above, and nothing those lines do not say. Say "a woman" or "a man", never a name. Clothed, never sexual` : ''}
 
 POSE for one person: ${list(ONE, 1)}
 POSE for two people: ${list(TWO, 4)}
@@ -59,6 +63,7 @@ Rules:
 - One person is usual. Take two when the moment is between two people. If they kiss, choose kiss. If they hug, choose hug.
 - WHO starts with the person who does it.
 - The pose, the thing in the hand and the place must fit the same moment.
+- DRAW is about the moment you chose above, not another one, and it adds no person and no place that the lines above do not have.
 - Everyone is dressed. If the moment is sexual, choose a quiet moment before or after it. The caption is never sexual.
 - ADULTS is about everyone the story mentions, in the setup, in the chat before and in the text, not only the people in the picture. When in doubt, say no.
 - If the text is not a story, show a person doing the main thing it explains.
@@ -79,19 +84,38 @@ export function readScene(text, art, young, tidy) {
   const hold = none(get('HOLD')) ? null : art(get('HOLD'))[0] || null, near = none(get('NEAR')) ? [] : art(get('NEAR')).filter((k) => k !== hold).slice(0, 2);
   // `adults` is what the model answered and `young` what the chat's own words said; `held` is the pose that
   // was kept back. They travel with the picture, so the app can say why a kiss became two people talking.
-  return { kind: 'scene', who, pose, hold, near, place, title: changed || blunt(get('CAPTION')) ? '' : tidy(get('CAPTION'), 44), adults, young: !!young, ...(changed ? { held: word } : {}) };
+  // A caption that names a kiss or a hug the pose above is not about would sit under a picture of something
+  // else, so it is dropped: the two talk and the caption says nothing.
+  const cap = get('CAPTION');
+  return { kind: 'scene', who, pose, hold, near, place, title: changed || blunt(cap) || otherPose(cap, pose) ? '' : tidy(cap, 44), adults, young: !!young, ...(changed ? { held: word } : {}) };
 }
 /**
- * What an image model is told: [the scene in one sentence, the whole request]. The model's own sentence is used only when it says that everyone is
- * grown up, nothing hints otherwise and the sentence is decent. Otherwise the app writes one from the lists, where nobody kisses or hugs.
+ * What an image model is told: [the scene in one sentence, the whole request, the sentence that was not sent].
+ * The model's own sentence is used only when it says that everyone is grown up, nothing hints otherwise, the
+ * sentence is decent, and it says the same moment as the lines it came with. Otherwise the app writes one from
+ * those lines, where nobody kisses or hugs. The third is the model's sentence when it drifted, so the app can
+ * say why the artist was told something plainer than what the model wrote.
  */
 export function describe(text, plan, young, name) {
   const get = (k) => (String(text).match(new RegExp(`^\\W*${k}\\W*[:：]\\s*(.*)$`, 'im'))?.[1] || '').trim(), said = get('DRAW').replace(/[*_`#<>"]/g, '').replace(/\s+/g, ' ').slice(0, 320);
   const grown = !young && /^\W*yes/i.test(get('ADULTS')), two = Object.hasOwn(TWO, plan.pose), a = (w) => (w === 'man' ? 'a man' : 'a woman');
   const things = [plan.hold, ...plan.near].filter(Boolean).map(name), where = plan.place === 'none' ? '' : `, ${PLACES[plan.place]}`;
   const own = (two ? `${a(plan.who[0])} and ${a(plan.who[1])}: ${CLOSE.has(plan.pose) ? `${TWO[plan.pose][4]}` : plan.pose === 'talk' ? 'they stand a step apart and talk' : TWO[plan.pose][4]}` : `${a(plan.who[0])}, ${ONE[plan.pose][1]}`) + (things.length ? `, with ${things.join(' and ')}` : '') + where;
-  const scene = grown && said.length > 12 && !blunt(said) && !mayBeYoung(said) ? said : own;
-  return [scene, `A minimal cut-paper silhouette illustration. Solid flat black figures seen from the side on a plain white background, with a few pale gray shapes behind them. One color, clean outlines, no shading, no faces, no text, no letters, no frame. ${grown ? 'Everyone is an adult and' : 'Everyone is'} fully dressed. The scene: ${scene}`];
+  const fits = grown && said.length > 12 && !blunt(said) && !mayBeYoung(said), drifts = fits && !agrees(said, plan);
+  const scene = fits && !drifts ? said : own;
+  return [scene, `A minimal cut-paper silhouette illustration. Solid flat black figures seen from the side on a plain white background, with a few pale gray shapes behind them. One color, clean outlines, no shading, no faces, no text, no letters, no frame. ${grown ? 'Everyone is an adult and' : 'Everyone is'} fully dressed. The scene: ${scene}`, drifts ? said : ''];
+}
+/** How many people a sentence names: two as soon as it says they, both or two of them. */
+const howMany = (s) => (/\bthey\b|\bboth\b|\bcouple\b|\btwo\b|二人|ふたり/i.test(s) ? 2
+  : new Set((s.toLowerCase().match(/\b(woman|women|man|men|lady|ladies|girl|boy|guy)\b/g) || []).map((w) => ({ women: 'woman', men: 'man', ladies: 'lady' }[w] || w))).size);
+/**
+ * True when a sentence says the same moment as the plan: as many people, no kiss or hug the plan does not
+ * have, and no place other than the plan's. A sentence that drifts would give a picture of a different
+ * moment than the scene the app planned — and than the app's own picture of the same answer.
+ */
+export function agrees(said, plan) {
+  const there = WHERE.filter(([r]) => r.test(said)).map(([, p]) => p);
+  return (howMany(said) >= 2) === Object.hasOwn(TWO, plan.pose) && !otherPose(said, plan.pose) && !(plan.place !== 'none' && there.length && !there.includes(plan.place));
 }
 
 // Without a model that can choose: the app looks for words itself.

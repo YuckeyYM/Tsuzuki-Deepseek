@@ -92,9 +92,10 @@ export async function planPicture(chat, m, opts, { signal, status = () => {}, st
     if (!plan) throw new Error(`The chat's model wrote no scene that I can read, so nothing went to ${name}. Try again.`);
     signal?.throwIfAborted(); status(`${name} is drawing…`);
     let got; try { got = await e.image(chat, plan.prompt, by, { signal }); } catch (x) { x.scene = plan.scene; throw x; }
-    // `adults`, `young` and `held` come along, so the app can say why the two only talk.
+    // `adults`, `young` and `held` come along, so the app can say why the two only talk; `drift` is the
+    // sentence the model wrote that was not sent, so it can say why the artist was told something else.
     const seen = plan.scene;
-    return { kind: 'flux', by, img: await P.toSilhouette(got.b64, got.type), title: seen.title, told: plan.told, cost: got.cost, adults: seen.adults, young: seen.young, ...(seen.held ? { held: seen.held } : {}) };
+    return { kind: 'flux', by, img: await P.toSilhouette(got.b64, got.type), title: seen.title, told: plan.told, cost: got.cost, adults: seen.adults, young: seen.young, ...(seen.held ? { held: seen.held } : {}), ...(plan.drift ? { drift: plan.drift } : {}) };
   }
   if (!plan && !steps) plan = P.sceneFromText(m.content);
   if (!plan && !cloudy) plan = P.planFromText(m.content);
