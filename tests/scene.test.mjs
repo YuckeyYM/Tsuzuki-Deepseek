@@ -14,9 +14,14 @@ test('two people when the moment is between them, one otherwise', () => {
   assert.deepEqual(P.readScene(say({ WHO: 'man' }), false).who, ['man', 'woman']); assert.deepEqual(P.readScene(say({ POSE: 'walk' }), false).who, ['woman']);
 });
 test('nothing romantic unless everyone is clearly grown up', () => {
-  for (const pose of ['kiss', 'hug', 'hands', 'stars']) {
+  for (const pose of ['kiss', 'hug', 'hands']) {
     assert.equal(P.readScene(say({ POSE: pose }), false).pose, pose);
     for (const [o, young] of [[{ ADULTS: 'no' }, false], [{ ADULTS: '' }, false], [{ ADULTS: 'not sure' }, false], [{}, true]]) assert.equal(P.readScene(say({ POSE: pose, ...o }), young).pose, 'talk');
+  }
+  // Looking at the sky together is not romantic: it is drawn whatever the age, caption and all.
+  for (const [o, young] of [[{ ADULTS: 'no' }, false], [{ ADULTS: 'not sure' }, false], [{}, true]]) {
+    const p = P.readScene(say({ POSE: 'stars', CAPTION: 'They watch the stars', ...o }), young);
+    assert.equal(p.pose, 'stars', JSON.stringify(o) + ' ' + young); assert.equal(p.title, 'They watch the stars');
   }
   for (const t of ['Aya is 16 years old', 'a 17-year-old', 'a high school student', 'two teenagers', 'the schoolgirl', '女子高生のアヤ', '彼は15歳だ', '中学生', 'She just turned sixteen.', 'Mia is 17.', 'the two kids', '少女は笑った']) assert.ok(P.mayBeYoung(t), t);
   for (const t of ['Keiko is 32 years old', 'a 21-year-old whisky, 18 years old', '彼女は35歳', 'He teaches at a university', 'She smiled at 7 o\'clock', 'It is 10 minutes away', 'You are kidding', 'They are 15 years together', 'It is 11 pm', 'childhood friends, now 40']) assert.ok(!P.mayBeYoung(t), t);
@@ -47,7 +52,8 @@ test('FLUX gets one decent sentence, and the kiss only when everyone is grown up
   const draw = 'A woman and a man kiss under a street lamp in the rain, his hand on her cheek', flux = (o, young = false) => P.readFlux(say({ DRAW: draw, ...o }), young);
   const ok = flux({}); assert.equal(ok.told, draw); assert.match(ok.prompt, /Everyone is an adult and fully dressed/); assert.ok(ok.prompt.endsWith(draw));
   for (const bad of [flux({ ADULTS: 'no' }), flux({ ADULTS: '' }), flux({}, true)]) { assert.ok(!/kiss|hug|cheek|adult/i.test(bad.prompt), bad.prompt); assert.match(bad.told, /a step apart and talk/); assert.equal(bad.scene.title, ''); }
-  for (const pose of ['hug', 'hands', 'stars']) assert.match(flux({ POSE: pose, ADULTS: 'no' }).told, /talk/);
+  for (const pose of ['hug', 'hands']) assert.match(flux({ POSE: pose, ADULTS: 'no' }).told, /talk/);
+  assert.match(flux({ POSE: 'stars', ADULTS: 'no' }).told, /they look at the sky together/);
   for (const d of ['A naked woman and a man on a bed', 'He undresses her slowly by the window', 'A woman hangs herself', '裸の二人', 'A 16-year-old and a man kiss']) { const f = flux({ DRAW: d }); assert.ok(!f.prompt.includes(d) && /they kiss/.test(f.told), d); }
   const one = flux({ WHO: 'woman', POSE: 'kneel', HOLD: '🫖', NEAR: '🍵', PLACE: 'room', DRAW: '' }); assert.equal(one.told, 'a woman, kneeling on the floor, tea at a low table, with teapot and teacup without handle, a room by day');
   assert.equal(P.readFlux('I can only write text.', false), null);

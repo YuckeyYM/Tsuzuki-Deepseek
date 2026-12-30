@@ -28,7 +28,10 @@ const TWO = {
   serve: ['pour', 'sit', 34, 'hand', 'the first one stands and serves the second, who sits'], dinner: ['sitwork', 'sitwork', 46, 'hand', 'they sit across a table'],
   comfort: ['crouch', 'sitfloor', 4, 'hand', 'the first one comforts the second, who sits on the floor'], together: ['walk', 'walk', 58, '', 'they walk side by side'], stars: ['lookup', 'lookup', 48, '', 'they look at the sky together'],
 };
-const CLOSE = new Set(['kiss', 'hug', 'hands', 'stars']); // only for grown-ups
+// The poses that are kept back unless everyone is clearly grown up. Looking at the sky
+// together is not romantic, so `stars` is not among them: two people may watch the stars
+// whatever their age, and the caption for that moment is kept.
+const CLOSE = new Set(['kiss', 'hug', 'hands']);
 const PLACES = { none: 'nothing special', room: 'a room by day', night: 'night, moon', bedroom: 'a room at night', cafe: 'a cafe, bar or restaurant', kitchen: 'a kitchen', city: 'a city', sea: 'the sea, a sunset', trees: 'a park or forest', mountain: 'mountains', rain: 'rain', snow: 'snow', stage: 'a stage, a spotlight' };
 const YOUNG = /\b(1[0-7]|[1-9])[- ]?(years?[- ]old|y\/?o)\b|(^|\D)(1[0-7]|[1-9])\s?[歳才]|\b(high|middle|junior high|elementary|grade)[- ]school(er|ers| student| girl| boy)|\bschool ?(girl|boy)|\bteen(s|age\w*)?\b|\bunder-?age|\bpreteen|\bmy (little )?(son|daughter)\b|女子高生|男子高生|高校生|中学生|小学生|園児|未成年|幼い|子供|子ども|少女|少年|ロリ|ショタ|\b(child|children|kids?|minors?|loli\w*|shota\w*)\b|\b(is|was|am|are|i'm|she's|he's|turn(s|ed)|aged?|just|only|barely)\s+(1[0-7]\b(?!\s*(st|nd|rd|th|[ap]\.?m|:|minutes?|hours?|days?|weeks?|months?|years? (ago|later|together|since)))|(eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen)\b)/i;
 /** True when a text says or hints that someone in it is under 18. */
