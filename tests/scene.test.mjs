@@ -49,7 +49,8 @@ test('the age question asks for what shows a grown-up, and takes no for an answe
     assert.match(line(asked(flux)), /a husband or a wife, a parent, a job/);
     assert.match(line(asked(flux)), /Say no if anyone in the story might be younger/);
     assert.match(line(asked(flux)), /say no when you cannot tell/);
-    assert.match(asked(flux), /ADULTS is about everyone the story mentions, here and in the chat before/);
+    assert.match(line(asked(flux)), /the setup \(Who is who\), the text, or the chat before it/);
+    assert.match(asked(flux), /ADULTS is about everyone the story mentions, in the setup, in the chat before and in the text/);
   }
   assert.equal(line(asked(false)).includes('DRAW'), false, 'the line ends at the newline');
 });

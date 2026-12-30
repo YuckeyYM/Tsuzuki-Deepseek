@@ -9,7 +9,7 @@ import * as K from './kokoro.js';
 import * as L from './lock.js';
 import * as P from './picture.js';
 
-const VERSION = '0.21'; // on every screen. 0.21 goes with deepseek-tsuzuki-21 in sw.js: raise both together
+const VERSION = '0.22'; // on every screen. 0.22 goes with deepseek-tsuzuki-22 in sw.js: raise both together
 
 // ----------------------------------------------------------------- helpers
 const $ = (id) => document.getElementById(id);
@@ -585,7 +585,7 @@ function pickPrompt(c) {
 VIEWS.prompts = () => h('div.view', {},
   h('div.bar', {}, h('button.tap', { ariaLabel: 'Back to chats', html: I.back, onclick: () => go('home') }), h('h1'), h('button.tap', { onclick: () => fromFiles().then((n) => n && draw()) }, 'From files')),
   h('div.scroll', {}, h('h2.big', {}, 'System prompts'),
-    h('p.sub', {}, 'A system prompt tells the model how to behave. Write one here, or bring in notes from Files, such as your Obsidian folder.'), h('br'),
+    h('p.sub', {}, 'A system prompt tells the model how to behave. Write one here, or bring in notes from Files, such as your Obsidian folder. Ages belong here too: the picture planner reads them when it decides whether a kiss may be drawn.'), h('br'),
     prompts.length ? group(...[...prompts].sort((a, b) => b.updated - a.updated).map((p) => row({ title: p.name, sub: h('span.sub.one', {}, p.text), onclick: () => go('edit', { id: p.id }) }))) : null),
   h('div.composer', {}, h('button.primary', { onclick: () => go('edit', {}) }, 'New prompt')));
 
